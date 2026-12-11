@@ -38,6 +38,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
@@ -47,7 +48,6 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.compose.AsyncImage
 import com.nuvio.app.core.ui.Chip
 import com.nuvio.app.features.discord.DiscordGatewayState
-import com.nuvio.app.features.discord.DiscordLoginWebView
 import com.nuvio.app.features.discord.DiscordRpcActivityType
 import com.nuvio.app.features.discord.DiscordRpcRepository
 import com.nuvio.app.features.discord.DiscordRpcStatus
@@ -335,10 +335,7 @@ private fun DiscordAccountRow(
                     verticalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
                     Text(
-                        text = stringResource(
-                            Res.string.discord_rpc_logged_in_as,
-                            user?.displayName.orEmpty(),
-                        ),
+                        text = "Token saved · ${user?.displayName.orEmpty()}",
                         style = MaterialTheme.typography.bodyLarge,
                         color = MaterialTheme.colorScheme.onSurface,
                         fontWeight = FontWeight.Medium,
@@ -365,7 +362,7 @@ private fun DiscordAccountRow(
                     )
                 }
                 Spacer(modifier = Modifier.width(12.dp))
-                OutlinedButton(onClick = onLogoutClick) {
+                OutlinedButton(onClick = onLogoutClick, enabled = !uiState.isLoggingIn) {
                     Text(stringResource(Res.string.discord_rpc_logout))
                 }
             }
@@ -376,9 +373,12 @@ private fun DiscordAccountRow(
                     color = MaterialTheme.colorScheme.error,
                 )
             }
+            OutlinedButton(onClick = onLoginClick, enabled = !uiState.isLoggingIn) {
+                Text("Replace token")
+            }
             OutlinedButton(
                 onClick = DiscordRpcRepository::sendTestPresence,
-                enabled = !uiState.isTestActive,
+                enabled = !uiState.isTestActive && !uiState.isLoggingIn && uiState.connectionState != DiscordGatewayState.AuthenticationFailed,
             ) {
                 Text(stringResource(Res.string.discord_rpc_test_button))
             }
@@ -404,7 +404,7 @@ private fun DiscordAccountRow(
                     onClick = onLoginClick,
                     enabled = !uiState.isLoggingIn,
                 ) {
-                    Text(stringResource(Res.string.discord_rpc_login_button))
+                    Text("Enter token")
                 }
                 if (uiState.isLoggingIn) {
                     CircularProgressIndicator(
@@ -417,6 +417,9 @@ private fun DiscordAccountRow(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
+            }
+            uiState.lastError?.takeIf { it.isNotBlank() }?.let { error ->
+                Text(text = error, color = MaterialTheme.colorScheme.error)
             }
             if (uiState.tokenExpired) {
                 Text(
@@ -441,9 +444,8 @@ private fun discordConnectionLabel(uiState: DiscordRpcUiState): String =
         DiscordGatewayState.Connecting,
         DiscordGatewayState.Reconnecting,
         -> stringResource(Res.string.discord_rpc_status_connecting)
-        DiscordGatewayState.Failed,
-        DiscordGatewayState.AuthenticationFailed,
-        -> stringResource(Res.string.discord_rpc_status_failed)
+        DiscordGatewayState.AuthenticationFailed -> "Authentication rejected"
+        DiscordGatewayState.Failed -> stringResource(Res.string.discord_rpc_status_failed)
         DiscordGatewayState.Idle,
         DiscordGatewayState.Closed,
         -> stringResource(Res.string.discord_rpc_status_waiting)
@@ -508,49 +510,36 @@ private fun DiscordLoginDialog(
     onDismiss: () -> Unit,
     onTokenReceived: (String) -> Unit,
 ) {
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false),
-    ) {
-        Surface(
-            modifier = Modifier.fillMaxSize(),
-            color = MaterialTheme.colorScheme.background,
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .windowInsetsPadding(WindowInsets.safeDrawing),
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 4.dp, vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    IconButton(onClick = onDismiss) {
-                        Icon(
-                            imageVector = Icons.Rounded.Close,
-                            contentDescription = stringResource(Res.string.discord_rpc_close),
-                        )
-                    }
-                    Text(
-                        text = stringResource(Res.string.discord_rpc_login_title),
-                        style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                }
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f),
-                ) {
-                    DiscordLoginWebView(
-                        modifier = Modifier.fillMaxSize(),
-                        onLoginCompleted = onTokenReceived,
-                    )
-                }
+    var draft by remember { mutableStateOf("") }
+    androidx.compose.material3.AlertDialog(
+        onDismissRequest = { draft = ""; onDismiss() },
+        title = { Text("Discord token") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text("Use only your own account token. Stored in Keychain on iOS. Discord may reject personal-token integrations.")
+                OutlinedTextField(
+                    value = draft,
+                    onValueChange = { draft = it },
+                    label = { Text("Token") },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                    visualTransformation = PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                )
             }
-        }
-    }
+        },
+        confirmButton = {
+            Button(
+                enabled = draft.isNotBlank(),
+                onClick = {
+                    val value = draft.trim()
+                    draft = ""
+                    onTokenReceived(value)
+                },
+            ) { Text("Validate & save") }
+        },
+        dismissButton = {
+            OutlinedButton(onClick = { draft = ""; onDismiss() }) { Text("Cancel") }
+        },
+    )
 }

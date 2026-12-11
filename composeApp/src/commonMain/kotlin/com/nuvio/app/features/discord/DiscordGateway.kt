@@ -264,12 +264,8 @@ internal class DiscordGatewayConnection(
         InAppLogger.info(TAG, "Handling Invalid Session")
         val resumable = (data as? JsonPrimitive)?.booleanOrNull == true
         delay(INVALID_SESSION_DELAY_MS)
-        if (resumable && !sessionId.isNullOrBlank() && sequence != null) {
-            sendResume()
-        } else {
-            resetSession()
-            sendIdentify()
-        }
+        if (!resumable || sessionId.isNullOrBlank() || sequence == null) resetSession()
+        reconnectWebSocket("Invalid session")
     }
 
     private suspend fun handleHello(data: JsonElement?) {
