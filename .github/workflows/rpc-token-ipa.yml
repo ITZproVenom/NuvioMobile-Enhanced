@@ -1,8 +1,8 @@
-name: Build RPC Token IPA
+name: Build RPC Token Fast IPA
 
 on:
   push:
-    branches: [rpc-token-menu]
+    branches: [rpc-token-fast]
   pull_request:
     branches: [enhanced]
     paths:
@@ -20,13 +20,13 @@ concurrency:
 
 jobs:
   build:
-    name: Build unsigned full Release IPA
+    name: Build unsigned full Debug IPA
     runs-on: xcode-27
-    timeout-minutes: 180
+    timeout-minutes: 60
     env:
       GRADLE_OPTS: -Dfile.encoding=UTF-8
-      IOS_CONFIGURATION: Release
-      NUVIO_IOS_PHASE_PROFILE: skip-both
+      IOS_CONFIGURATION: Debug
+      NUVIO_IOS_PHASE_PROFILE: full
       KOTLIN_DAEMON_JVMARGS: -Xmx1024M
       NUVIO_GRADLE_JVMARGS: -Xmx2048M -Dfile.encoding=UTF-8 -XX:MaxMetaspaceSize=768M -XX:+UseG1GC
       NUVIO_KOTLIN_NATIVE_JVMARGS: -Xmx9216M -XX:+UseG1GC
@@ -110,7 +110,7 @@ jobs:
       - name: Prepare iOS dependencies
         run: ./scripts/prepare-ios-dependencies.sh
 
-      - name: Build unsigned full Release IPA
+      - name: Build unsigned full Debug IPA
         run: |
           (
             while sleep 60; do
@@ -160,7 +160,7 @@ jobs:
       - name: Upload test IPA
         uses: actions/upload-artifact@v7
         with:
-          name: nuvio-rpc-token-ipa-${{ github.sha }}
+          name: nuvio-rpc-token-fast-ipa-${{ github.sha }}
           path: build/ios-ipa/*.ipa
           if-no-files-found: error
           retention-days: 7
