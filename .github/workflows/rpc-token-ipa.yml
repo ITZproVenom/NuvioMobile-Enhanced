@@ -20,6 +20,8 @@ concurrency:
 
 jobs:
   build:
+    # The branch push builds the IPA; PR synchronization cancels older PR packaging runs without duplicating compilation.
+    if: github.event_name != 'pull_request'
     name: Build unsigned full Debug IPA
     runs-on: xcode-27
     timeout-minutes: 60
@@ -117,13 +119,24 @@ jobs:
               echo "::group::Build resources $(date -u '+%Y-%m-%dT%H:%M:%SZ')"
               uptime
               vm_stat
-              ps -Ao pid,etime,%cpu,rss,command -r | head -n 12 || true
+              ps -Ao pid,etime,%cpu,rss,comm -r | head -n 12 || true
               echo "::endgroup::"
             done
           ) &
           monitor_pid=$!
           trap 'kill "${monitor_pid}" 2>/dev/null || true' EXIT
-          ./scripts/build-ios-ipa.sh
+          set -o pipefail
+          mkdir -p build/diagnostics
+          ./scripts/build-ios-ipa.sh 2>&1 | tee build/diagnostics/ios-build.log
+
+      - name: Upload build diagnostics on failure
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: ios-build-diagnostics-${{ github.sha }}
+          path: build/diagnostics/ios-build.log
+          if-no-files-found: ignore
+          retention-days: 3
 
       - name: Summarize IPA
         run: |
