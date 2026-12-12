@@ -357,7 +357,7 @@ private fun DiscordAccountRow(
                     Text(
                         text = discordConnectionLabel(uiState),
                         style = MaterialTheme.typography.bodySmall,
-                        color = if (uiState.connectionState == DiscordGatewayState.Failed) {
+                        color = if (uiState.connectionState == DiscordGatewayState.Failed || uiState.connectionState == DiscordGatewayState.AuthenticationFailed) {
                             MaterialTheme.colorScheme.error
                         } else {
                             MaterialTheme.colorScheme.onSurfaceVariant
@@ -376,9 +376,14 @@ private fun DiscordAccountRow(
                     color = MaterialTheme.colorScheme.error,
                 )
             }
+            if (uiState.tokenExpired) {
+                Button(onClick = onLoginClick, enabled = !uiState.isLoggingIn) {
+                    Text(stringResource(Res.string.discord_rpc_login_button))
+                }
+            }
             OutlinedButton(
                 onClick = DiscordRpcRepository::sendTestPresence,
-                enabled = !uiState.isTestActive,
+                enabled = !uiState.isTestActive && !uiState.tokenExpired && !uiState.isLoggingIn,
             ) {
                 Text(stringResource(Res.string.discord_rpc_test_button))
             }
