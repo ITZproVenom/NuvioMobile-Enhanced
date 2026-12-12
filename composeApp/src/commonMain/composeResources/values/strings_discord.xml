@@ -57,4 +57,9 @@
     <string name="discord_rpc_test_active">Test presence sent. Check your Discord profile; it clears in about a minute.</string>
     <string name="discord_rpc_test_subtitle">Rich Presence test</string>
     <string name="discord_rpc_last_error">Last error: %1$s</string>
+    <string name="discord_rpc_token_button">Use Discord token</string>
+    <string name="discord_rpc_token_title">Connect with a token</string>
+    <string name="discord_rpc_token_label">Account token</string>
+    <string name="discord_rpc_token_description">Enter a token for your own account. It is sensitive like a password. A valid token replaces the saved credential only after verification.</string>
+    <string name="discord_rpc_token_connect">Connect</string>
 </resources>

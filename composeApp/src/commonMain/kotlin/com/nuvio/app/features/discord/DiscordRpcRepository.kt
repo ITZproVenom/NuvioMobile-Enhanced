@@ -568,8 +568,8 @@ internal object DiscordRpcRepository {
         } catch (error: CancellationException) {
             throw error
         } catch (error: Exception) {
-            InAppLogger.error(TAG, "User lookup failed: ${error.message.orEmpty()}")
-            _uiState.update { it.copy(lastError = error.message ?: "Discord login check failed") }
+            InAppLogger.error(TAG, "Discord login check failed")
+            _uiState.update { it.copy(lastError = "Discord login check failed; check your connection and credential") }
             null
         }
 
