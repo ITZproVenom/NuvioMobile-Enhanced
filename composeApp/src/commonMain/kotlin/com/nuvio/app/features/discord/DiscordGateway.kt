@@ -34,6 +34,8 @@ import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.longOrNull
+import kotlin.time.TimeMark
+import kotlin.time.TimeSource
 
 internal enum class DiscordGatewayState {
     Idle,
@@ -45,6 +47,9 @@ internal enum class DiscordGatewayState {
     Closed,
 }
 
+// Connection lifecycle adapted from BitChord-iOS DiscordGatewaySocket.swift (GPL-3.0),
+// maanya145/BitChord-iOS @ 390b05884987c018b2efffaef535a92d9f3d9999.
+// BitChord's gateway is itself a port of Kizzy by yzziK (GPL-3.0).
 internal class DiscordGatewayConnection(
     private val token: String,
 ) {
@@ -65,6 +70,10 @@ internal class DiscordGatewayConnection(
     private var pendingPresence: DiscordPresence? = null
     private var reconnectAttempts = 0
     private var heartbeatAcknowledged = true
+    private var heartbeatIntervalMs = DEFAULT_HEARTBEAT_INTERVAL_MS
+    private var lastAckAt: TimeMark? = null
+    private var sessionOpened = false
+    private var deliveredPresence: String? = null
     private var closed = false
     private var lastCloseInfo: String? = null
 
@@ -89,7 +98,11 @@ internal class DiscordGatewayConnection(
             if (closed) return@launch
             pendingPresence = presence
             if (_state.value == DiscordGatewayState.Ready) {
-                sendPresence(presence)
+                if (lastAckAt?.elapsedNow()?.inWholeMilliseconds?.let { it > heartbeatIntervalMs + STALE_GRACE_MS } == true) {
+                    reconnectWebSocket("Stale heartbeat before presence update")
+                } else {
+                    sendPresence(presence)
+                }
             }
         }
     }
@@ -132,6 +145,9 @@ internal class DiscordGatewayConnection(
             var closeCode: Int? = null
             var closeMessage: String? = null
             val usingResumeUrl = resumeGatewayUrl != null
+            sessionOpened = false
+            deliveredPresence = null
+            lastAckAt = null
             try {
                 val url = resumeGatewayUrl ?: GATEWAY_URL
                 InAppLogger.info(TAG, "Connecting to $url")
@@ -184,7 +200,8 @@ internal class DiscordGatewayConnection(
                 _state.value = DiscordGatewayState.Failed
                 return
             }
-            if (code == 4007 || code == 4009) resetSession()
+            // Forget a session that failed before READY, not just an unreachable resume URL.
+            if (code == 4007 || code == 4009 || !sessionOpened) resetSession()
 
             reconnectAttempts += 1
             if (reconnectAttempts > MAX_RECONNECT_ATTEMPTS) {
@@ -219,7 +236,10 @@ internal class DiscordGatewayConnection(
             DiscordOpCode.RECONNECT.value -> reconnectWebSocket("Reconnect requested")
             DiscordOpCode.INVALID_SESSION.value -> handleInvalidSession(data)
             DiscordOpCode.HELLO.value -> handleHello(data)
-            DiscordOpCode.HEARTBEAT_ACK.value -> heartbeatAcknowledged = true
+            DiscordOpCode.HEARTBEAT_ACK.value -> {
+                heartbeatAcknowledged = true
+                lastAckAt = TimeSource.Monotonic.markNow()
+            }
             else -> Unit
         }
     }
@@ -253,6 +273,8 @@ internal class DiscordGatewayConnection(
     }
 
     private suspend fun onSessionReady() {
+        sessionOpened = true
+        lastAckAt = TimeSource.Monotonic.markNow()
         reconnectAttempts = 0
         lastCloseInfo = null
         _lastError.value = null
@@ -262,6 +284,8 @@ internal class DiscordGatewayConnection(
 
     private suspend fun handleInvalidSession(data: JsonElement?) {
         InAppLogger.info(TAG, "Handling Invalid Session")
+        _state.value = DiscordGatewayState.Reconnecting
+        deliveredPresence = null
         val resumable = (data as? JsonPrimitive)?.booleanOrNull == true
         delay(INVALID_SESSION_DELAY_MS)
         if (resumable && !sessionId.isNullOrBlank() && sequence != null) {
@@ -279,8 +303,10 @@ internal class DiscordGatewayConnection(
             sendIdentify()
         }
         val interval = (data as? JsonObject)?.get("heartbeat_interval").longValue() ?: DEFAULT_HEARTBEAT_INTERVAL_MS
-        InAppLogger.info(TAG, "Setting heartbeatInterval= $interval")
-        startHeartbeatJob(interval)
+        heartbeatIntervalMs = interval.coerceIn(1_000L, 120_000L)
+        lastAckAt = TimeSource.Monotonic.markNow()
+        InAppLogger.info(TAG, "Setting heartbeatInterval= $heartbeatIntervalMs")
+        startHeartbeatJob(heartbeatIntervalMs)
     }
 
     private fun resetSession() {
@@ -296,7 +322,10 @@ internal class DiscordGatewayConnection(
 
     private suspend fun reconnectWebSocket(reason: String) {
         InAppLogger.info(TAG, reason)
-        websocket?.close(CloseReason(4000, reason))
+        _state.value = DiscordGatewayState.Reconnecting
+        withTimeoutOrNull(CLOSE_TIMEOUT_MS) {
+            websocket?.close(CloseReason(4000, reason))
+        }
     }
 
     private suspend fun sendIdentify() {
@@ -317,9 +346,13 @@ internal class DiscordGatewayConnection(
     }
 
     private suspend fun sendPresence(presence: DiscordPresence) {
-        InAppLogger.info(TAG, "Sending ${DiscordOpCode.PRESENCE_UPDATE}")
-        InAppLogger.debug(TAG, "Presence payload ${json.encodeToString(presence)}")
-        send(op = DiscordOpCode.PRESENCE_UPDATE, d = presence)
+        val encoded = json.encodeToString(presence)
+        if (deliveredPresence == encoded) return
+        // Record before suspension so simultaneous replay and update do not duplicate a send.
+        deliveredPresence = encoded
+        if (!send(op = DiscordOpCode.PRESENCE_UPDATE, d = presence)) {
+            if (deliveredPresence == encoded) deliveredPresence = null
+        }
     }
 
     private fun logSessions(data: JsonElement?) {
@@ -332,12 +365,8 @@ internal class DiscordGatewayConnection(
                 "all" -> "all"
                 else -> "other"
             }
-            val activities = (session["activities"] as? JsonArray).orEmpty().mapNotNull { activity ->
-                (activity as? JsonObject)?.let {
-                    "type=${it["type"].intValue()} name=${it["name"].stringValue()} details=${it["details"].stringValue()} state=${it["state"].stringValue()}"
-                }
-            }
-            InAppLogger.debug(TAG, "Session $label status=${session["status"].stringValue()} activities=$activities")
+            val activities = (session["activities"] as? JsonArray).orEmpty()
+            InAppLogger.debug(TAG, "Session $label activities=${activities.size}")
             if (label == "this" && activities.isEmpty() && !pendingPresence?.activities.isNullOrEmpty()) {
                 InAppLogger.warn(TAG, "Discord dropped the activity from this session")
             }
@@ -359,8 +388,8 @@ internal class DiscordGatewayConnection(
         }
     }
 
-    private suspend inline fun <reified T> send(op: DiscordOpCode, d: T?) {
-        val session = websocket ?: return
+    private suspend inline fun <reified T> send(op: DiscordOpCode, d: T?): Boolean {
+        val session = websocket ?: return false
         val payload = json.encodeToString(
             DiscordOutgoingPayload(
                 op = op,
@@ -369,10 +398,12 @@ internal class DiscordGatewayConnection(
         )
         try {
             session.send(Frame.Text(payload))
+            return true
         } catch (error: CancellationException) {
             throw error
         } catch (error: Exception) {
-            InAppLogger.warn(TAG, "Unable to send $op: ${error.message.orEmpty()}")
+            InAppLogger.warn(TAG, "Unable to send $op")
+            return false
         }
     }
 
@@ -396,6 +427,7 @@ internal class DiscordGatewayConnection(
         const val CLOSE_TIMEOUT_MS = 3_000L
         const val DEFAULT_HEARTBEAT_INTERVAL_MS = 41_250L
         const val HEARTBEAT_JITTER = 0.5
+        const val STALE_GRACE_MS = 15_000L
         val FATAL_CLOSE_CODES = setOf(4010, 4011, 4012, 4013, 4014)
     }
 }
