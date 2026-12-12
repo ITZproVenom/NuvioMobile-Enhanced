@@ -1,0 +1,166 @@
+name: Build BitChord RPC Reliability IPA
+
+on:
+  push:
+    branches: [bitchord-rpc-reliability]
+  pull_request:
+    branches: [enhanced]
+    paths:
+      - 'composeApp/src/**/kotlin/com/nuvio/app/features/discord/**'
+      - 'composeApp/src/commonMain/kotlin/com/nuvio/app/features/settings/DiscordRpcSettingsPage.kt'
+      - '.github/workflows/rpc-token-ipa.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ios-test-build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build unsigned full Debug IPA
+    runs-on: xcode-27
+    timeout-minutes: 60
+    env:
+      GRADLE_OPTS: -Dfile.encoding=UTF-8
+      IOS_CONFIGURATION: Debug
+      NUVIO_IOS_PHASE_PROFILE: full
+      KOTLIN_DAEMON_JVMARGS: -Xmx1024M
+      NUVIO_GRADLE_JVMARGS: -Xmx2048M -Dfile.encoding=UTF-8 -XX:MaxMetaspaceSize=768M -XX:+UseG1GC
+      NUVIO_KOTLIN_NATIVE_JVMARGS: -Xmx9216M -XX:+UseG1GC
+      CONTRIBUTIONS_URL: https://api.github.com/repos/luqmanfadlli/NuvioMobile-Enhanced/contributors?per_page=100
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v6
+
+      - name: Set up Java
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v6
+
+      - name: Cache Kotlin Native
+        uses: actions/cache@v5
+        with:
+          path: ~/.konan
+          key: konan-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('gradle/libs.versions.toml') }}
+          restore-keys: |
+            konan-${{ runner.os }}-${{ runner.arch }}-
+
+      - name: Verify Apple toolchain
+        run: |
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+
+      - name: Restore upstream public client configuration
+        run: |
+          set -euo pipefail
+          upstream="$(mktemp -t nuvio-upstream).ipa"
+          trap 'rm -f "$upstream"' EXIT
+          curl --fail --location --retry 3 --silent --show-error \
+            'https://github.com/luqmanfadlli/NuvioMobile-Enhanced/releases/download/1.1.0-beta.6/nuvio-1.1.0-beta.6-enhanced-release.ipa' -o "$upstream"
+          echo "4a7ea1c97d2f4501727396b80604207917497083972688bc61ec2ca3743928ee  $upstream" | shasum -a 256 -c
+          python3 - "$upstream" <<'PY'
+          import pathlib, plistlib, re, sys, zipfile
+          with zipfile.ZipFile(sys.argv[1]) as z:
+              info_path = next(p for p in z.namelist() if re.fullmatch(r"Payload/[^/]+\.app/Info.plist", p))
+              info = plistlib.loads(z.read(info_path))
+              assert info["CFBundleIdentifier"] == "com.nuvio.media"
+              binary = z.read(info_path.rsplit("/", 1)[0] + "/" + info["CFBundleExecutable"])
+          prefix = "sb_publishable_".encode("utf-16le")
+          pattern = re.escape(prefix) + rb"(?:[A-Za-z0-9_-]\x00){31,64}"
+          keys = {m.decode("utf-16le") for m in re.findall(pattern, binary)}
+          assert len(keys) == 1, "Expected exactly one public Supabase client key"
+          assert "https://api.nuvio.tv".encode("utf-16le") in binary
+          key = next(iter(keys))
+          assert re.fullmatch(r"sb_publishable_[A-Za-z0-9_-]{31,64}", key)
+          pathlib.Path("local.properties").write_text("NUVIO_SUPABASE_URL=https://api.nuvio.tv\nNUVIO_SUPABASE_ANON_KEY=" + key + "\nCONTRIBUTIONS_URL=https://api.github.com/repos/luqmanfadlli/NuvioMobile-Enhanced/contributors?per_page=100\n")
+          print("Restored upstream public client configuration.")
+          PY
+
+      - name: Constrain Gradle memory for the hosted runner
+        run: |
+          gradle_user_home="${GRADLE_USER_HOME:-${HOME}/.gradle}"
+          mkdir -p "${gradle_user_home}"
+          {
+            echo "org.gradle.jvmargs=${NUVIO_GRADLE_JVMARGS}"
+            echo "kotlin.daemon.jvmargs=${KOTLIN_DAEMON_JVMARGS}"
+            echo "kotlin.native.jvmArgs=${NUVIO_KOTLIN_NATIVE_JVMARGS}"
+            echo "org.gradle.parallel=false"
+            echo "org.gradle.workers.max=1"
+            echo "kotlin.native.disableCompilerDaemon=true"
+            case "${NUVIO_IOS_PHASE_PROFILE:-skip-both}" in
+              full) NUVIO_IOS_DISABLE_PHASES="" ;;
+              skip-static-init) NUVIO_IOS_DISABLE_PHASES="RemoveRedundantCallsToStaticInitializersPhase" ;;
+              skip-devirtualization) NUVIO_IOS_DISABLE_PHASES="DevirtualizationAnalysis,Devirtualization" ;;
+              *) NUVIO_IOS_DISABLE_PHASES="DevirtualizationAnalysis,Devirtualization,RemoveRedundantCallsToStaticInitializersPhase" ;;
+            esac
+            if [ -n "${NUVIO_IOS_DISABLE_PHASES}" ]; then
+              echo "nuvio.ios.releaseDisablePhases=${NUVIO_IOS_DISABLE_PHASES}"
+            fi
+          } >> "${gradle_user_home}/gradle.properties"
+          cat "${gradle_user_home}/gradle.properties"
+
+      - name: Prepare iOS dependencies
+        run: ./scripts/prepare-ios-dependencies.sh
+
+      - name: Build unsigned full Debug IPA
+        run: |
+          (
+            while sleep 60; do
+              echo "::group::Build resources $(date -u '+%Y-%m-%dT%H:%M:%SZ')"
+              uptime
+              vm_stat
+              ps -Ao pid,etime,%cpu,rss,command -r | head -n 12 || true
+              echo "::endgroup::"
+            done
+          ) &
+          monitor_pid=$!
+          trap 'kill "${monitor_pid}" 2>/dev/null || true' EXIT
+          ./scripts/build-ios-ipa.sh
+
+      - name: Summarize IPA
+        run: |
+          configuration_slug="$(printf '%s' "${IOS_CONFIGURATION}" | tr '[:upper:]' '[:lower:]')"
+          ipa_path="$(find build/ios-ipa -maxdepth 1 -type f -name "*-${configuration_slug}.ipa" -print -quit)"
+          if [[ -z "${ipa_path}" ]]; then
+            echo "No IPA was produced." >&2
+            exit 1
+          fi
+
+          python3 - "${ipa_path}" <<'PY'
+          import plistlib, re, sys, zipfile
+          with zipfile.ZipFile(sys.argv[1]) as z:
+              p = next(n for n in z.namelist() if re.fullmatch(r"Payload/[^/]+\.app/Info.plist", n))
+              info = plistlib.loads(z.read(p))
+              assert info["CFBundleIdentifier"] == "com.nuvio.media", "Bundle identifier differs from upstream"
+              b = z.read(p.rsplit("/", 1)[0] + "/" + info["CFBundleExecutable"])
+              assert "sb_publishable_".encode("utf-16le") in b, "Missing public backend key"
+              assert "https://api.nuvio.tv".encode("utf-16le") in b
+          print("Verified bundle identity and backend client configuration.")
+          PY
+
+          {
+            echo "## Test IPA"
+            echo
+            echo "- File: $(basename "${ipa_path}")"
+            echo "- Size: $(du -h "${ipa_path}" | cut -f1)"
+            echo "- SHA-256: $(shasum -a 256 "${ipa_path}" | awk '{print $1}')"
+            echo "- Distribution: full"
+            echo "- Configuration: ${IOS_CONFIGURATION}"
+            echo "- Signing: unsigned"
+          } >> "${GITHUB_STEP_SUMMARY}"
+
+      - name: Upload test IPA
+        uses: actions/upload-artifact@v7
+        with:
+          name: nuvio-bitchord-rpc-ipa-${{ github.sha }}
+          path: build/ios-ipa/*.ipa
+          if-no-files-found: error
+          retention-days: 7
