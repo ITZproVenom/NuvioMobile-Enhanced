@@ -77,6 +77,7 @@ final class NativeRPC: ObservableObject {
     private var foreground = true
 
     private init() {
+        privateViewing = UserDefaults.standard.bool(forKey: "native.rpc.privateViewing")
         restore()
     }
 
@@ -132,6 +133,7 @@ final class NativeRPC: ObservableObject {
 
     func setPrivateViewing(_ value: Bool) {
         privateViewing = value
+        UserDefaults.standard.set(value, forKey: "native.rpc.privateViewing")
         if value { stopSocket(); status = "Private viewing" }
         else { publish() }
     }

@@ -49,6 +49,9 @@ struct NativeNuvioApp: App {
                         NavigationLink { NativeHistoryScreen() } label: {
                             Label("Watch history", systemImage: "clock.arrow.circlepath")
                         }
+                        NavigationLink { NativePlayerSettings() } label: {
+                            Label("Player", systemImage: "play.rectangle")
+                        }
                         NavigationLink { NativeRPCSettings() } label: {
                             Label("Discord RPC", systemImage: "person.wave.2")
                         }

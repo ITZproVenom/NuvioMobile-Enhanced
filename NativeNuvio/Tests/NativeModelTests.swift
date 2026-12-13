@@ -82,6 +82,15 @@ final class NativeModelTests: XCTestCase {
         XCTAssertEqual(new.ownerID, "profile-two")
         XCTAssertEqual(new.fraction, 1)
     }
+    func testPlaybackPreferenceValidation() {
+        XCTAssertEqual(NativePlayerPreferences.validSpeed(0), 1)
+        XCTAssertEqual(NativePlayerPreferences.validSpeed(1.5), 1.5)
+        XCTAssertEqual(NativePlayerPreferences.validSeek(99), 10)
+        XCTAssertEqual(NativePlayerPreferences.validSeek(30), 30)
+        XCTAssertNil(NativePlayerPreferences.safeTime(.infinity))
+        XCTAssertNil(NativePlayerPreferences.safeTime(-1))
+        XCTAssertEqual(NativePlayerPreferences.safeTime(123), 123)
+    }
     func testWatchProgressClampsAndMarksComplete() {
         let media = NativeMedia(mediaID: "demo", type: "movie", name: "Demo", poster: nil, description: nil)
         let entry = NativeWatchEntry(media: media, videoID: "demo", subtitle: nil, position: 105, duration: 100, updated: Date())

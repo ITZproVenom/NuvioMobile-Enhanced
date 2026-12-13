@@ -7,7 +7,7 @@ No Kotlin/Compose framework or bridge may enter the new target.
 | --- | --- | --- |
 | Native UI | Home, search, details, library, settings, live TV | original UI parity, accessibility and iPad checks |
 | Add-ons | HTTPS manifest, catalog and pagination, metadata, streams, search, external subtitles | manifest capability negotiation, refresh and reorder implemented; configuration and sync remain |
-| Playback | AVPlayer, resume, seek, speed, embedded tracks, SRT/VTT overlay | MPV format parity, custom headers, ASS, advanced rendering, casting |
+| Playback | AVPlayer, guarded resume/retry, speed/seek preferences, bitrate preference, embedded tracks, SRT/VTT overlay, AirPlay picker | MPV format parity, custom headers, ASS, advanced rendering, device-tested AirPlay |
 | Library | saved items, collections, local profiles, history, watched/unwatched | cross-device account and watch tracking |
 | Offline | iOS background direct-file transfers, progress, reattach, cancel, delete, Files import, per-profile ownership | device validation, resumable queue, HLS, batch |
 | Live TV | HTTPS/local M3U playlist, groups, favorites, search, profile isolation | EPG, provider authentication, catch-up |

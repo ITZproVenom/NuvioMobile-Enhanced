@@ -27,7 +27,16 @@ final class NativePlayer: ObservableObject {
     private var priorStart: Int64?
     private var priorEnd: Int64?
     @Published var error: String?
-    @Published var speed: Float = 1
+    @Published var speed: Float = NativePlayerPreferences.defaultSpeed
+    @Published private(set) var buffering = true
+    @Published private(set) var retrying = false
+    let seekInterval = NativePlayerPreferences.seekSeconds
+    private var initialPosition: Double?
+    private var isRestoring = false
+    private var startedAt = Date()
+    private var failureCleared = false
+    private var playedAtLeastOnce = false
+    private var seekRevision = 0
     @Published private(set) var audioTracks: [NativeTrack] = []
     @Published private(set) var subtitleTracks: [NativeTrack] = []
     @Published private(set) var selectedAudio: Int? = nil
@@ -48,47 +57,117 @@ final class NativePlayer: ObservableObject {
 
     init(_ playback: NativePlayback) {
         self.playback = playback
-        player = AVPlayer(url: playback.url)
+        player = AVPlayer(playerItem: Self.makeItem(playback.url))
+        player.allowsExternalPlayback = true
+        player.automaticallyWaitsToMinimizeStalling = true
+        player.defaultRate = playback.isLive ? 1 : speed
+    }
+
+    private static func makeItem(_ url: URL) -> AVPlayerItem {
+        let item = AVPlayerItem(url: url)
+        item.preferredPeakBitRate = NativePlayerPreferences.maxBitRate
+        return item
     }
 
     func start() {
         guard !started else { return }
         started = true
+        startedAt = Date()
+        failureCleared = false
+        if !playback.isLive, NativePlayerPreferences.resume, !NativeRPC.shared.privateViewing,
+           let media = playback.media, let videoID = playback.videoID,
+           let entry = NativeHistory.shared.entry(media: media, videoID: videoID),
+           !entry.completed, entry.position > 5 {
+            initialPosition = NativePlayerPreferences.safeTime(entry.position)
+        }
         try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
         try? AVAudioSession.sharedInstance().setActive(true)
-        player.play()
+        // Wait for readiness and any initial seek before playback or progress writes.
+        buffering = true
+    }
+
+    private func fail(_ message: String) {
+        error = message
+        buffering = false
+        retrying = false
+        player.pause()
+        if !failureCleared {
+            NativeRPC.shared.clear()
+            failureCleared = true
+        }
+    }
+
+    func retry() {
+        guard started, !retrying else { return }
+        if restored, !isRestoring, playedAtLeastOnce, !playback.isLive,
+           let current = NativePlayerPreferences.safeTime(player.currentTime().seconds), current > 0 {
+            initialPosition = current
+        }
+        seekRevision += 1
+        isRestoring = false
+        restored = false
+        failureCleared = false
+        tracksTask?.cancel()
+        tracksTask = nil
+        tracksRequested = false
+        audioGroup = nil; subtitleGroup = nil
+        audioTracks = []; subtitleTracks = []
+        selectedAudio = nil; selectedSubtitle = nil
+        priorPlaying = nil; priorStart = nil; priorEnd = nil
+        error = nil; buffering = true; retrying = true
+        startedAt = Date()
+        player.replaceCurrentItem(with: Self.makeItem(playback.url))
     }
 
     func sample() {
         guard started else { return }
+        guard error == nil else { return }
         if player.currentItem?.status == .failed {
-            error = "This stream could not be played."
-            NativeRPC.shared.clear()
+            fail("This stream could not be played. Retry or choose another source.")
             return
         }
-        guard player.currentItem?.status == .readyToPlay else { return }
+        guard player.currentItem?.status == .readyToPlay else {
+            if Date().timeIntervalSince(startedAt) > 45 { fail("The stream did not become ready. Check your connection or source.") }
+            return
+        }
+        retrying = false
         if !tracksRequested {
             tracksRequested = true
             loadTracks()
         }
         if !restored {
-            restored = true
-            if let media = playback.media, let videoID = playback.videoID,
-               let entry = NativeHistory.shared.entry(media: media, videoID: videoID),
-               !entry.completed, entry.position > 5, !NativeRPC.shared.privateViewing {
-                player.seek(to: CMTime(seconds: entry.position, preferredTimescale: 600))
+            guard !isRestoring else { return }
+            if let position = initialPosition, !playback.isLive {
+                isRestoring = true
+                let revision = seekRevision
+                let duration = NativePlayerPreferences.safeTime(player.currentItem?.duration.seconds ?? .nan)
+                let target = duration.map { min(position, max(0, $0 - 1)) } ?? position
+                player.seek(to: CMTime(seconds: target, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] finished in
+                    Task { @MainActor in
+                        guard let self, self.started, revision == self.seekRevision else { return }
+                        self.isRestoring = false
+                        guard finished else { self.fail("Could not restore playback position. Retry the stream."); return }
+                        self.initialPosition = nil
+                        self.restored = true
+                        self.player.playImmediately(atRate: self.playback.isLive ? 1 : self.speed)
+                    }
+                }
                 return
             }
+            restored = true
+            player.playImmediately(atRate: playback.isLive ? 1 : speed)
         }
+        buffering = player.timeControlStatus == .waitingToPlayAtSpecifiedRate
         let playing = player.timeControlStatus == .playing
-        let seconds = player.currentTime().seconds
-        guard seconds.isFinite else { return }
-        externalCaption = NativeSubtitleParser.caption(at: seconds, cues: externalCues)
+        if playing { playedAtLeastOnce = true }
+        guard let seconds = NativePlayerPreferences.safeTime(player.currentTime().seconds) else { return }
+        let caption = NativeSubtitleParser.caption(at: seconds, cues: externalCues)
+        if caption != externalCaption { externalCaption = caption }
         let now = Int64(Date().timeIntervalSince1970 * 1000)
-        let rate = Double(max(0.25, speed))
-        let start = now - Int64(max(0, seconds) / rate * 1000)
-        let duration = player.currentItem?.duration.seconds ?? 0
-        let end = !playback.isLive && duration.isFinite && duration > 0 ? start + Int64(duration / rate * 1000) : nil
+        let rate = playback.isLive ? 1 : Double(NativePlayerPreferences.validSpeed(speed))
+        let start = now - Int64(seconds / rate * 1000)
+        let duration = NativePlayerPreferences.safeTime(player.currentItem?.duration.seconds ?? .nan) ?? 0
+        let end = !playback.isLive && duration > 0 ? start + Int64(duration / rate * 1000) : nil
         if Date().timeIntervalSince(lastSave) >= 5 {
             saveProgress()
             lastSave = Date()
@@ -102,6 +181,8 @@ final class NativePlayer: ObservableObject {
         let endChanged: Bool
         if let end, let old = priorEnd { endChanged = abs(end - old) > 3000 }
         else { endChanged = (end == nil) != (priorEnd == nil) }
+        // Buffering is not a user pause, and playback must actually begin before presence is sent.
+        guard playedAtLeastOnce, !buffering else { return }
         guard priorPlaying != playing || (playing && (startChanged || endChanged)) else { return }
         priorPlaying = playing
         priorStart = start
@@ -201,13 +282,16 @@ final class NativePlayer: ObservableObject {
     }
 
     func setSpeed(_ value: Float) {
-        speed = value
-        player.defaultRate = value
-        if player.timeControlStatus == .playing { player.rate = value }
+        guard !playback.isLive else { return }
+        let rate = NativePlayerPreferences.validSpeed(value)
+        speed = rate
+        player.defaultRate = rate
+        if player.timeControlStatus == .playing { player.rate = rate }
     }
 
     private func saveProgress() {
-        guard ownerProfileID == NativeProfileStorage.activeID, !NativeRPC.shared.privateViewing, !playback.isLive,
+        guard restored, !isRestoring, playedAtLeastOnce, error == nil,
+              ownerProfileID == NativeProfileStorage.activeID, !NativeRPC.shared.privateViewing, !playback.isLive,
               let media = playback.media, let videoID = playback.videoID else { return }
         let position = player.currentTime().seconds
         let duration = player.currentItem?.duration.seconds ?? 0
@@ -218,6 +302,7 @@ final class NativePlayer: ObservableObject {
     func stop() {
         if started { saveProgress() }
         started = false
+        seekRevision += 1
         tracksTask?.cancel()
         tracksTask = nil
         clearExternalSubtitle()
@@ -229,6 +314,7 @@ final class NativePlayer: ObservableObject {
 struct NativePlayerScreen: View {
     @StateObject private var model: NativePlayer
     @Environment(\.dismiss) private var dismiss
+    @AppStorage("native.player.subtitleSize") private var subtitleSize = 22.0
     private let timer = Timer.publish(every: 0.25, on: .main, in: .common).autoconnect()
     init(playback: NativePlayback) { _model = StateObject(wrappedValue: NativePlayer(playback)) }
     var body: some View {
@@ -239,7 +325,7 @@ struct NativePlayerScreen: View {
                         Spacer()
                         if !model.externalCaption.isEmpty {
                             Text(model.externalCaption)
-                                .font(.system(size: 22, weight: .semibold))
+                                .font(.system(size: min(36, max(16, subtitleSize)), weight: .semibold))
                                 .multilineTextAlignment(.center)
                                 .foregroundStyle(.white)
                                 .padding(8)
@@ -249,9 +335,14 @@ struct NativePlayerScreen: View {
                     }.frame(maxWidth: .infinity).allowsHitTesting(false)
                 })
                 if let subtitleError = model.subtitleError { Text(subtitleError).font(.caption).foregroundStyle(.orange) }
-                if let error = model.error { Text(error).foregroundStyle(.red) }
+                if model.buffering { ProgressView("Loading stream…").font(.caption) }
+                if let error = model.error {
+                    Text(error).foregroundStyle(.red).font(.caption)
+                    Button("Retry stream", systemImage: "arrow.clockwise") { model.retry() }.disabled(model.retrying)
+                }
                 Text(model.playback.title).font(.headline).padding()
                 HStack {
+                    NativeAirPlayPicker().frame(width: 32, height: 32).accessibilityLabel("AirPlay")
                     if !model.audioTracks.isEmpty {
                         Menu("Audio", systemImage: "speaker.wave.2") {
                             ForEach(model.audioTracks) { track in
@@ -288,13 +379,17 @@ struct NativePlayerScreen: View {
                 }.padding(.horizontal)
                 if !model.playback.isLive {
                     HStack(spacing: 32) {
-                        Button("Back 10s", systemImage: "gobackward.10") { model.seek(by: -10) }.labelStyle(.iconOnly)
+                        Button { model.seek(by: -Double(model.seekInterval)) } label: {
+                            Label("\(model.seekInterval)s", systemImage: "gobackward")
+                        }
                         Menu {
                             ForEach([Float(0.5), 0.75, 1, 1.25, 1.5, 2], id: \.self) { rate in
                                 Button(String(format: "%.2g×", rate)) { model.setSpeed(rate) }
                             }
                         } label: { Text(String(format: "%.2g×", model.speed)) }
-                        Button("Forward 10s", systemImage: "goforward.10") { model.seek(by: 10) }.labelStyle(.iconOnly)
+                        Button { model.seek(by: Double(model.seekInterval)) } label: {
+                            Label("\(model.seekInterval)s", systemImage: "goforward")
+                        }
                     }.font(.title2).padding()
                 }
             }
