@@ -88,7 +88,8 @@ final class NativeLibrary: ObservableObject {
     }
 
     func add(_ input: String) async throws {
-        let raw = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        var raw = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        if raw.lowercased().hasPrefix("stremio://") { raw = "https://" + raw.dropFirst("stremio://".count) }
         guard let url = URL(string: raw), url.scheme?.lowercased() == "https",
               url.host != nil, url.lastPathComponent == "manifest.json" else { throw NativeSourceError.invalidURL }
         let manifest = try await fetch(url, as: Manifest.self)

@@ -5,6 +5,8 @@ import AVKit
 struct NativeNuvioApp: App {
     @Environment(\.scenePhase) private var scenePhase
     @StateObject private var library = NativeLibrary()
+    @StateObject private var history = NativeHistory.shared
+    @StateObject private var downloads = NativeDownloads.shared
 
     var body: some Scene {
         WindowGroup {
@@ -15,22 +17,32 @@ struct NativeNuvioApp: App {
                     .tabItem { Label("Search", systemImage: "magnifyingglass") }
                 NavigationStack { SavedScreen(library: library) }
                     .tabItem { Label("Library", systemImage: "books.vertical") }
+                NavigationStack { NativeLiveTVScreen() }
+                    .tabItem { Label("Live TV", systemImage: "tv") }
                 NavigationStack {
                     List {
                         NavigationLink { AddonScreen(library: library) } label: {
                             Label("Add-ons", systemImage: "puzzlepiece.extension")
+                        }
+                        NavigationLink { NativeDownloadsScreen() } label: {
+                            Label("Downloads", systemImage: "arrow.down.circle")
+                        }
+                        NavigationLink { NativeHistoryScreen() } label: {
+                            Label("Watch history", systemImage: "clock.arrow.circlepath")
                         }
                         NavigationLink { NativeRPCSettings() } label: {
                             Label("Discord RPC", systemImage: "person.wave.2")
                         }
                         Section("Native preview") {
                             Text("SwiftUI • AVPlayer • STRATA Swift RPC")
-                            Text("This preview supports compatible HTTPS video streams. Torrent, plugin, advanced playback and account sync features are not yet migrated.")
+                            Text("Local watch progress, downloads of supported video files, and HTTPS M3U live TV are available in this preview. Torrent, plugin and account sync features are not yet migrated.")
                                 .font(.footnote).foregroundStyle(.secondary)
                         }
                     }.navigationTitle("Settings")
                 }.tabItem { Label("Settings", systemImage: "gear") }
             }
+            .environmentObject(history)
+            .environmentObject(downloads)
             .preferredColorScheme(.dark)
             .onChange(of: scenePhase) { _, phase in
                 NativeRPC.shared.sceneChanged(active: phase == .active)
@@ -41,12 +53,33 @@ struct NativeNuvioApp: App {
 
 struct BrowseScreen: View {
     @ObservedObject var library: NativeLibrary
+    @EnvironmentObject private var history: NativeHistory
     @State private var rails: [NativeRail] = []
     @State private var loading = false
     @State private var message: String?
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 24) {
+                if !history.entries.isEmpty {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("Continue Watching").font(.title2.bold()).padding(.horizontal)
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 12) {
+                                ForEach(history.entries.filter { !$0.completed }) { entry in
+                                    NavigationLink {
+                                        DetailScreen(library: library, item: entry.media, initialVideoID: entry.videoID)
+                                    } label: {
+                                        VStack(alignment: .leading) {
+                                            PosterCard(item: entry.media)
+                                            ProgressView(value: entry.fraction)
+                                            Text(entry.subtitle ?? "Resume").font(.caption).lineLimit(1)
+                                        }.frame(width: 128)
+                                    }.buttonStyle(.plain)
+                                }
+                            }.padding(.horizontal)
+                        }
+                    }
+                }
                 if loading { ProgressView().frame(maxWidth: .infinity) }
                 if library.addons.isEmpty {
                     ContentUnavailableView("Add a media source", systemImage: "puzzlepiece.extension", description: Text("Open Settings → Add-ons and add your own compatible manifest."))
@@ -171,6 +204,9 @@ struct AddonScreen: View {
 struct DetailScreen: View {
     @ObservedObject var library: NativeLibrary
     let item: NativeMedia
+    var initialVideoID: String? = nil
+    @EnvironmentObject private var history: NativeHistory
+    @EnvironmentObject private var downloads: NativeDownloads
     @State private var metadata: NativeMeta?
     @State private var streams: [NativeStream] = []
     @State private var videoID: String?
@@ -202,8 +238,15 @@ struct DetailScreen: View {
                 if loading { ProgressView() }
                 ForEach(Array(streams.enumerated()), id: \.offset) { _, stream in
                     if let raw = stream.url, let url = URL(string: raw), url.scheme?.lowercased() == "https" {
-                        Button(stream.title ?? stream.name ?? "Play video") {
-                            selected = NativePlayback(url: url, title: item.name, subtitle: videoTitle)
+                        VStack(alignment: .leading, spacing: 8) {
+                            Button(stream.title ?? stream.name ?? "Play video") {
+                                selected = NativePlayback(url: url, title: item.name, subtitle: videoTitle, media: item, videoID: videoID ?? item.mediaID)
+                            }
+                            if NativeDownloads.supports(url) {
+                                Button("Download", systemImage: "arrow.down.circle") {
+                                    downloads.enqueue(url: url, media: item, videoID: videoID ?? item.mediaID, subtitle: videoTitle)
+                                }.buttonStyle(.borderless).font(.caption)
+                            }
                         }
                     }
                 }
@@ -216,8 +259,9 @@ struct DetailScreen: View {
         .task {
             metadata = await library.metadata(item)
             if videoID == nil {
-                videoID = metadata?.videos?.first?.id ?? item.mediaID
-                videoTitle = metadata?.videos?.first?.title ?? metadata?.videos?.first?.name
+                let chosen = metadata?.videos?.first(where: { $0.id == initialVideoID }) ?? metadata?.videos?.first
+                videoID = chosen?.id ?? item.mediaID
+                videoTitle = chosen?.title ?? chosen?.name
             }
         }
         .task(id: videoID) {
@@ -227,6 +271,6 @@ struct DetailScreen: View {
             guard !Task.isCancelled else { return }
             streams = found; loading = false
         }
-        .sheet(item: $selected) { playback in NativePlayerScreen(playback: playback) }
+        .fullScreenCover(item: $selected) { playback in NativePlayerScreen(playback: playback) }
     }
 }

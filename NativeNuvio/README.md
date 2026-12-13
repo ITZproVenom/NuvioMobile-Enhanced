@@ -11,3 +11,5 @@ Not migrated: existing accounts/sync, torrent/usenet, plugins, downloads, libmpv
 Build: run xcodegen generate inside NativeNuvio, then build the NativeNuvio scheme with Xcode. The branch-specific GitHub workflow produces an unsigned IPA.
 
 Upstream attribution: https://github.com/maanya145/BitChord-iOS and Kizzy (yzziK). See repository GPL-3.0 LICENSE.
+
+Stage 2: native continue-watching and local progress, resume, playback speed/seek, offline direct-file downloads with cancellation and local playback, and authorized HTTPS M3U live TV. Downloads are foreground only; HLS offline, torrent/usenet, EPG, and cloud sync are not implemented. No credentials are needed for these local features. Still awaiting compilation/device validation.
