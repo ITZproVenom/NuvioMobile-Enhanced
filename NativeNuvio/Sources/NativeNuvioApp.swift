@@ -60,7 +60,7 @@ struct NativeNuvioApp: App {
                         }
                         Section("Native preview") {
                             Text("SwiftUI • AVPlayer • STRATA Swift RPC")
-                            Text("Local watch progress, downloads of supported video files, and HTTPS M3U live TV are available in this preview. Torrent, plugin and account sync features are not yet migrated.")
+                            Text("Native rewrite candidate. See the migration ledger for verified features and missing integrations. This build is not a full replacement for the original app.")
                                 .font(.footnote).foregroundStyle(.secondary)
                         }
                     }.navigationTitle("Settings")

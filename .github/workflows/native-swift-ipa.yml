@@ -19,6 +19,11 @@ jobs:
           xcodebuild -version
           xcrun --sdk iphoneos --show-sdk-version
           xcrun simctl list runtimes
+      - name: Parse every native Swift source
+        run: |
+          set -euo pipefail
+          find NativeNuvio/Sources NativeNuvio/Tests -type f -name '*.swift' -print0 |
+            xargs -0 -n 1 xcrun swiftc -frontend -parse
       - name: Generate Swift-only Xcode target
         run: |
           set -euo pipefail

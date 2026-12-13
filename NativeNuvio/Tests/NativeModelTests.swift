@@ -123,6 +123,14 @@ final class NativeModelTests: XCTestCase {
         XCTAssertEqual(query?.filter { $0.name == "api_key" }.count, 1)
         XCTAssertEqual(query?.first { $0.name == "api_key" }?.value, "new+token")
     }
+    func testServerPlaybackTicksAndResume() throws {
+        XCTAssertEqual(NativeServerPlaybackContext.ticks(12.5), 125_000_000)
+        XCTAssertEqual(NativeServerPlaybackContext.ticks(.infinity), 0)
+        XCTAssertEqual(NativeServerPlaybackContext.ticks(-2), 0)
+        let data = Data(#"{"Id":"test","Name":"Episode","Type":"Episode","UserData":{"PlaybackPositionTicks":125000000,"Played":false}}"#.utf8)
+        let item = try JSONDecoder().decode(NativeServerItem.self, from: data)
+        XCTAssertEqual(item.serverResume, 12.5)
+    }
     func testWatchProgressClampsAndMarksComplete() {
         let media = NativeMedia(mediaID: "demo", type: "movie", name: "Demo", poster: nil, description: nil)
         let entry = NativeWatchEntry(media: media, videoID: "demo", subtitle: nil, position: 105, duration: 100, updated: Date())

@@ -51,7 +51,7 @@ final class NativeProfiles: ObservableObject {
         } catch { return }
         NativeDownloads.shared.removeProfile(id)
         profiles.removeAll { $0.id == id }
-        for base in ["native.addons", "native.saved", "native.watchHistory.v1", "native.collections.v1", "native.channels", "native.channelFavorites.v1"] {
+        for base in ["native.addons", "native.saved", "native.watchHistory.v1", "native.collections.v1", "native.channels", "native.channelFavorites.v1", "native.server.progressSync", "native.server.deviceID"] {
             UserDefaults.standard.removeObject(forKey: NativeProfileStorage.key(base, id: id))
         }
         persist()

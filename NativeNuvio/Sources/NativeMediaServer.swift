@@ -1,5 +1,6 @@
 import Foundation
 import Security
+import CryptoKit
 import SwiftUI
 
 enum NativeMediaServerKind: String, Codable, CaseIterable, Identifiable {
@@ -16,6 +17,32 @@ struct NativeServerSession: Codable {
     let userName: String
     let token: String
     let deviceID: String
+    var libraryNamespace: String {
+        let identity = "\(kind.rawValue)|\(root.absoluteString)|\(userID)"
+        return SHA256.hash(data: Data(identity.utf8)).map { String(format: "%02x", $0) }.joined()
+    }
+}
+
+struct NativeServerPlaybackContext {
+    let session: NativeServerSession
+    let itemID: String
+    let mediaSourceID: String
+    let playSessionID: String?
+    let playMethod: String
+
+    static func ticks(_ seconds: Double) -> Int64 {
+        guard seconds.isFinite, seconds >= 0, seconds < 31_536_000 else { return 0 }
+        return Int64(seconds * 10_000_000)
+    }
+}
+
+enum NativeServerSyncPreferences {
+    static func key(_ owner: String) -> String {
+        NativeProfileStorage.key("native.server.progressSync", id: owner)
+    }
+    static func enabled(_ owner: String) -> Bool {
+        UserDefaults.standard.bool(forKey: key(owner))
+    }
 }
 
 enum NativeServerVault {
@@ -109,9 +136,21 @@ struct NativeServerItem: Decodable, Identifiable {
     let seriesName: String?
     let productionYear: Int?
     let locationType: String?
+    struct UserData: Decodable {
+        let playbackPositionTicks: Int64?
+        let played: Bool?
+        enum CodingKeys: String, CodingKey {
+            case playbackPositionTicks = "PlaybackPositionTicks", played = "Played"
+        }
+    }
+    let userData: UserData?
+    var serverResume: Double? {
+        guard userData?.played != true, let ticks = userData?.playbackPositionTicks, ticks > 0 else { return nil }
+        return NativePlayerPreferences.safeTime(Double(ticks) / 10_000_000)
+    }
     enum CodingKeys: String, CodingKey {
         case id = "Id", name = "Name", type = "Type", isFolder = "IsFolder", overview = "Overview"
-        case seriesName = "SeriesName", productionYear = "ProductionYear", locationType = "LocationType"
+        case seriesName = "SeriesName", productionYear = "ProductionYear", locationType = "LocationType", userData = "UserData"
     }
     var folder: Bool { isFolder == true || ["CollectionFolder", "Series", "Season", "Folder", "BoxSet"].contains(type ?? "") }
     var playable: Bool { ["Movie", "Episode", "Video", "MusicVideo"].contains(type ?? "") && locationType != "Virtual" }
@@ -145,10 +184,11 @@ enum NativeMediaServerClient {
         struct Source: Decodable {
             let id: String
             let direct: Bool?
+            let directStream: Bool?
             let transcode: String?
             let tag: String?
             enum CodingKeys: String, CodingKey {
-                case id = "Id", direct = "SupportsDirectPlay", transcode = "TranscodingUrl", tag = "ETag"
+                case id = "Id", direct = "SupportsDirectPlay", directStream = "SupportsDirectStream", transcode = "TranscodingUrl", tag = "ETag"
             }
         }
         let sources: [Source]?
@@ -195,7 +235,9 @@ enum NativeMediaServerClient {
     }
 
     static func connect(kind: NativeMediaServerKind, root: URL, username: String, password: String) async throws -> NativeServerSession {
-        let device = UUID().uuidString
+        let deviceKey = NativeProfileStorage.key("native.server.deviceID", id: NativeProfileStorage.activeID)
+        let device = UserDefaults.standard.string(forKey: deviceKey) ?? UUID().uuidString
+        UserDefaults.standard.set(device, forKey: deviceKey)
         let body = try JSONSerialization.data(withJSONObject: ["Username": username, "Pw": password])
         let data = try await perform(request(root: root, kind: kind, device: device, token: nil,
                                              path: ["Users","AuthenticateByName"], method: "POST", body: body))
@@ -264,11 +306,32 @@ enum NativeMediaServerClient {
         } else { url = nil }
         guard let url else { throw URLError(.unsupportedURL) }
         // Only an in-memory URL goes to AVPlayer; server access tokens are not persisted in watch history.
-        let media = NativeMedia(mediaID: s.kind.rawValue + ":" + s.deviceID + ":" + item.id,
+        let media = NativeMedia(mediaID: s.kind.rawValue + ":" + s.libraryNamespace + ":" + item.id,
                                 type: item.type == "Episode" ? "series" : "movie", name: item.seriesName ?? item.title,
                                 poster: nil, description: item.overview)
+        let context = NativeServerPlaybackContext(session: s, itemID: item.id, mediaSourceID: source.id,
+                                                  playSessionID: info.sessionID,
+                                                  playMethod: source.direct == true ? "DirectPlay" : (source.directStream == true ? "DirectStream" : "Transcode"))
         return NativePlayback(url: url, title: media.name, subtitle: item.type == "Episode" ? item.title : nil,
-                              media: media, videoID: item.id)
+                              media: media, videoID: item.id, serverContext: context, serverResume: item.serverResume)
+    }
+    static func report(_ context: NativeServerPlaybackContext, event: String, position: Double, paused: Bool) async throws {
+        let path: [String]
+        switch event {
+        case "start": path = ["Sessions","Playing"]
+        case "stop": path = ["Sessions","Playing","Stopped"]
+        default: path = ["Sessions","Playing","Progress"]
+        }
+        var body: [String: Any] = [
+            "ItemId": context.itemID, "MediaSourceId": context.mediaSourceID,
+            "PositionTicks": NativeServerPlaybackContext.ticks(position),
+            "IsPaused": paused, "PlayMethod": context.playMethod, "CanSeek": true
+        ]
+        if let id = context.playSessionID { body["PlaySessionId"] = id }
+        if event == "pause" { body["EventName"] = "Pause" }
+        if event == "resume" { body["EventName"] = "Unpause" }
+        if event == "progress" { body["EventName"] = "TimeUpdate" }
+        _ = try await call(context.session, path: path, method: "POST", body: JSONSerialization.data(withJSONObject: body))
     }
     static func logout(_ session: NativeServerSession) async throws {
         _ = try await call(session, path:["Sessions","Logout"], method:"POST")
@@ -286,6 +349,7 @@ struct NativeMediaServerScreen: View {
     @State private var error: String?
     @State private var query = ""
     @State private var confirmForget = false
+    @State private var syncProgress = false
     private let owner = NativeProfileStorage.activeID
 
     var body: some View {
@@ -294,6 +358,8 @@ struct NativeMediaServerScreen: View {
                 if let session {
                     LabeledContent(session.kind.title, value: session.root.host ?? "Server")
                     LabeledContent("User", value: session.userName)
+                    Toggle("Sync playback progress", isOn: $syncProgress)
+                    Text("Shares playback events with your own server. Private viewing disables reporting, but the server may still log stream requests.").font(.caption).foregroundStyle(.secondary)
                     Button("Sign out", role: .destructive) { Task { await logout() } }.disabled(busy)
                     Button("Forget locally", role: .destructive) { confirmForget = true }.disabled(busy)
                 } else {
@@ -326,7 +392,12 @@ struct NativeMediaServerScreen: View {
                 }
             }
         }.navigationTitle("Media servers")
+        .onChange(of: syncProgress) { _, value in
+            guard owner == NativeProfileStorage.activeID else { return }
+            UserDefaults.standard.set(value, forKey: NativeServerSyncPreferences.key(owner))
+        }
         .task {
+            syncProgress = NativeServerSyncPreferences.enabled(owner)
             guard session == nil else { return }
             do {
                 session = try NativeServerVault.load(owner: owner)

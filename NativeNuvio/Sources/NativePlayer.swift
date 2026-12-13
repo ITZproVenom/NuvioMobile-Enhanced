@@ -16,6 +16,8 @@ struct NativePlayback: Identifiable {
     var videoID: String? = nil
     var isLive: Bool = false
     var externalSubtitles: [NativeExternalSubtitle] = []
+    var serverContext: NativeServerPlaybackContext? = nil
+    var serverResume: Double? = nil
 }
 
 @MainActor
@@ -37,6 +39,13 @@ final class NativePlayer: ObservableObject {
     private var failureCleared = false
     private var playedAtLeastOnce = false
     private var seekRevision = 0
+    private var reportTask: Task<Void, Never>?
+    private var reportedStart = false
+    private var reportedPlaying: Bool?
+    private var lastServerReport = Date.distantPast
+    private var serverReportingStopped = false
+    private var ended = false
+    private var lastPosition: Double = 0
     @Published private(set) var audioTracks: [NativeTrack] = []
     @Published private(set) var subtitleTracks: [NativeTrack] = []
     @Published private(set) var selectedAudio: Int? = nil
@@ -80,6 +89,10 @@ final class NativePlayer: ObservableObject {
            !entry.completed, entry.position > 5 {
             initialPosition = NativePlayerPreferences.safeTime(entry.position)
         }
+        if initialPosition == nil, NativePlayerPreferences.resume, !NativeRPC.shared.privateViewing,
+           NativeServerSyncPreferences.enabled(ownerProfileID), let resume = playback.serverResume, resume > 5 {
+            initialPosition = NativePlayerPreferences.safeTime(resume)
+        }
         try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
         try? AVAudioSession.sharedInstance().setActive(true)
         // Wait for readiness and any initial seek before playback or progress writes.
@@ -87,6 +100,8 @@ final class NativePlayer: ObservableObject {
     }
 
     private func fail(_ message: String) {
+        if playedAtLeastOnce { saveProgress() }
+        finishServerReport()
         error = message
         buffering = false
         retrying = false
@@ -99,6 +114,11 @@ final class NativePlayer: ObservableObject {
 
     func retry() {
         guard started, !retrying else { return }
+        ended = false
+        serverReportingStopped = false
+        reportedStart = false
+        reportedPlaying = nil
+        lastServerReport = .distantPast
         if restored, !isRestoring, playedAtLeastOnce, !playback.isLive,
            let current = NativePlayerPreferences.safeTime(player.currentTime().seconds), current > 0 {
             initialPosition = current
@@ -122,6 +142,10 @@ final class NativePlayer: ObservableObject {
     func sample() {
         guard started else { return }
         guard error == nil else { return }
+        if ownerProfileID != NativeProfileStorage.activeID {
+            player.pause()
+            return
+        }
         if player.currentItem?.status == .failed {
             fail("This stream could not be played. Retry or choose another source.")
             return
@@ -136,7 +160,14 @@ final class NativePlayer: ObservableObject {
             loadTracks()
         }
         if !restored {
-            guard !isRestoring else { return }
+            guard !isRestoring else {
+                if Date().timeIntervalSince(startedAt) > 60 {
+                    seekRevision += 1
+                    isRestoring = false
+                    fail("Restoring playback timed out. Retry the stream.")
+                }
+                return
+            }
             if let position = initialPosition, !playback.isLive {
                 isRestoring = true
                 let revision = seekRevision
@@ -161,6 +192,7 @@ final class NativePlayer: ObservableObject {
         let playing = player.timeControlStatus == .playing
         if playing { playedAtLeastOnce = true }
         guard let seconds = NativePlayerPreferences.safeTime(player.currentTime().seconds) else { return }
+        lastPosition = seconds
         let caption = NativeSubtitleParser.caption(at: seconds, cues: externalCues)
         if caption != externalCaption { externalCaption = caption }
         let now = Int64(Date().timeIntervalSince1970 * 1000)
@@ -173,10 +205,22 @@ final class NativePlayer: ObservableObject {
             lastSave = Date()
         }
         if duration.isFinite && duration > 0 && seconds >= duration - 0.2 && !playing {
-            NativeRPC.shared.clear()
-            priorPlaying = nil
+            if !ended {
+                ended = true
+                saveProgress()
+                finishServerReport()
+                NativeRPC.shared.clear()
+                priorPlaying = nil
+            }
             return
         }
+        if ended && playing {
+            ended = false
+            reportedStart = false
+            reportedPlaying = nil
+            serverReportingStopped = false
+        }
+        if !buffering && playedAtLeastOnce { updateServerReport(playing: playing) }
         let startChanged = priorStart.map { abs($0 - start) > 3000 } ?? true
         let endChanged: Bool
         if let end, let old = priorEnd { endChanged = abs(end - old) > 3000 }
@@ -188,6 +232,50 @@ final class NativePlayer: ObservableObject {
         priorStart = start
         priorEnd = end
         NativeRPC.shared.update(title: playback.title, subtitle: playback.subtitle, start: start, end: end, playing: playing)
+    }
+
+    private var mayReportToServer: Bool {
+        ownerProfileID == NativeProfileStorage.activeID &&
+        !NativeRPC.shared.privateViewing &&
+        NativeServerSyncPreferences.enabled(ownerProfileID)
+    }
+
+    private func enqueueServerReport(_ event: String, paused: Bool) {
+        guard let context = playback.serverContext, mayReportToServer else { return }
+        let prior = reportTask
+        let position = lastPosition
+        let owner = ownerProfileID
+        reportTask = Task { @MainActor in
+            await prior?.value
+            guard !Task.isCancelled, owner == NativeProfileStorage.activeID,
+                  !NativeRPC.shared.privateViewing, NativeServerSyncPreferences.enabled(owner) else { return }
+            // Errors never interrupt playback or discard the local history.
+            try? await NativeMediaServerClient.report(context, event: event, position: position, paused: paused)
+        }
+    }
+
+    private func updateServerReport(playing: Bool) {
+        guard playback.serverContext != nil, mayReportToServer, !serverReportingStopped else { return }
+        if !reportedStart {
+            guard playing else { return }
+            reportedStart = true
+            reportedPlaying = true
+            lastServerReport = Date()
+            enqueueServerReport("start", paused: false)
+        } else if reportedPlaying != playing {
+            reportedPlaying = playing
+            lastServerReport = Date()
+            enqueueServerReport(playing ? "resume" : "pause", paused: !playing)
+        } else if playing && Date().timeIntervalSince(lastServerReport) >= 15 {
+            lastServerReport = Date()
+            enqueueServerReport("progress", paused: false)
+        }
+    }
+
+    private func finishServerReport() {
+        guard reportedStart, !serverReportingStopped else { return }
+        serverReportingStopped = true
+        enqueueServerReport("stop", paused: true)
     }
 
     private func loadTracks() {
@@ -300,7 +388,7 @@ final class NativePlayer: ObservableObject {
     }
 
     func stop() {
-        if started { saveProgress() }
+        if started { saveProgress(); finishServerReport() }
         started = false
         seekRevision += 1
         tracksTask?.cancel()
