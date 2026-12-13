@@ -3,6 +3,9 @@ package com.nuvio.app.features.discord
 import com.nuvio.app.core.logging.InAppLogger
 import com.nuvio.app.core.network.createApiHttpClient
 import com.nuvio.app.features.player.PlayerSettingsRepository
+import com.nuvio.app.features.profiles.ProfileRepository
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import io.ktor.client.HttpClient
 import io.ktor.client.request.get
 import io.ktor.client.request.header
@@ -292,7 +295,30 @@ internal object DiscordRpcRepository {
         it.copy(applicationId = applicationId.trim().filter(Char::isDigit))
     }
 
+    fun stopLegacyTransportForBitChord() {
+        scope.launch {
+            if (useNativeBitChord()) stopRpc()
+        }
+    }
+
     fun updatePlayback(info: DiscordPlaybackInfo) {
+        if (useNativeBitChord()) {
+            if (isBitChordHostPrivateViewing() || info.isTest || info.isLoading || info.title.isBlank()) {
+                notifyNativeBitChord(null)
+                return
+            }
+            val payload = buildJsonObject {
+                put("title", info.title)
+                info.subtitle?.let { put("subtitle", it) }
+                put("playing", info.isPlaying)
+                put("live", info.isLive)
+                put("position", info.positionMs)
+                put("duration", info.durationMs)
+                put("profile", ProfileRepository.activeProfileId)
+            }
+            notifyNativeBitChord(payload.toString())
+            return
+        }
         ensureLoaded()
         scope.launch {
             if (testJob != null) {
@@ -306,6 +332,7 @@ internal object DiscordRpcRepository {
     }
 
     fun clearPlayback() {
+        if (useNativeBitChord()) notifyNativeBitChord(null)
         scope.launch {
             InAppLogger.debug(TAG, "Playback cleared")
             playback = null
@@ -314,6 +341,7 @@ internal object DiscordRpcRepository {
     }
 
     fun sendTestPresence() {
+        if (useNativeBitChord()) return
         ensureLoaded()
         scope.launch {
             if (token == null || authenticationRejected || _uiState.value.isLoggingIn) return@launch
@@ -358,7 +386,7 @@ internal object DiscordRpcRepository {
     }
 
     private fun scheduleUpdate(force: Boolean) {
-        if (authenticationRejected) return
+        if (authenticationRejected || useNativeBitChord()) return
         val info = playback
         val currentToken = token
         val state = _uiState.value

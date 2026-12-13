@@ -1,0 +1,1 @@
+BitChord transport derived from maanya145/BitChord-iOS commit 390b05884987c018b2efffaef535a92d9f3d9999 (GPL-3.0), as carried into the Strata-derived test sources. The original Nuvio project license and attribution remain in force.

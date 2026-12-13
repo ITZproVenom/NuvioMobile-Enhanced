@@ -9,6 +9,9 @@ import androidx.compose.material.icons.rounded.Newspaper
 import androidx.compose.material.icons.rounded.Theaters
 import androidx.compose.foundation.lazy.LazyListScope
 import com.nuvio.app.features.discord.DiscordRpcPlatform
+import com.nuvio.app.features.discord.bitChordMenuAvailable
+import androidx.compose.runtime.getValue
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import nuvio.composeapp.generated.resources.Res
 import nuvio.composeapp.generated.resources.compose_settings_page_debrid
 import nuvio.composeapp.generated.resources.compose_settings_page_discord_rpc
@@ -42,6 +45,7 @@ internal fun LazyListScope.integrationsContent(
     onWebDavClick: () -> Unit,
 ) {
     item {
+        val nativeConfigureRpc by bitChordMenuAvailable.collectAsStateWithLifecycle()
         SettingsSection(
             title = stringResource(Res.string.settings_integrations_section_title),
             isTablet = isTablet,
@@ -104,7 +108,7 @@ internal fun LazyListScope.integrationsContent(
                     isTablet = isTablet,
                     onClick = onLiveTvClick,
                 )
-                if (DiscordRpcPlatform.isSupported) {
+                if (DiscordRpcPlatform.isSupported && !nativeConfigureRpc) {
                     SettingsGroupDivider(isTablet = isTablet)
                     SettingsNavigationRow(
                         title = stringResource(Res.string.compose_settings_page_discord_rpc),

@@ -31,6 +31,8 @@ import com.nuvio.app.core.ui.accentBrush
 import com.nuvio.app.core.ui.nuvio
 import com.nuvio.app.core.ui.themePalette
 import com.nuvio.app.features.profiles.ProfileRepository
+import com.nuvio.app.features.discord.bitChordMenuAvailable
+import com.nuvio.app.features.discord.openBitChordMenu
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.runtime.Composable
@@ -49,6 +51,22 @@ internal fun LazyListScope.settingsRootContent(
     if (onSwitchProfileClick != null && (category == null || category == SettingsCategory.You)) {
         item(key = "profile_card") {
             SettingsProfileCard(isTablet = isTablet, onClick = onSwitchProfileClick)
+        }
+    }
+    if (category == null || category == SettingsCategory.You) {
+        item(key = "configure_bit_chord_rpc") {
+            val showConfigureRpc by bitChordMenuAvailable.collectAsStateWithLifecycle()
+            if (showConfigureRpc) {
+                SettingsGroup(isTablet = isTablet) {
+                    SettingsNavigationRow(
+                        title = "Configure RPC",
+                        description = "Set up BitChord viewing activity",
+                        icon = Icons.Rounded.Groups,
+                        isTablet = isTablet,
+                        onClick = ::openBitChordMenu,
+                    )
+                }
+            }
         }
     }
     SettingsCategory.entries.filter { category == null || it == category }.forEach { group ->

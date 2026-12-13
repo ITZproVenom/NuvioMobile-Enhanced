@@ -2,7 +2,7 @@ name: Build BitChord RPC Reliability IPA
 
 on:
   push:
-    branches: [bitchord-rpc-reliability]
+    branches: [bitchord-rpc-reliability, ios-strata-bit-chord-menu]
   pull_request:
     branches: [enhanced]
     paths:
