@@ -1,0 +1,13 @@
+# Nuvio Native (Swift rewrite preview)
+
+A standalone SwiftUI iOS target, not a Kotlin/Compose wrapper. The original project remains in the repository for reference and is not compiled or linked by this target.
+
+The RPC transport is the original BitChord-iOS Swift source at 390b05884987c018b2efffaef535a92d9f3d9999 (GPL-3.0), the same revision used by STRATA. The native host stores a manually supplied account credential in Keychain, validates before replacing it, retains it when the gateway refuses authentication, and clears it only on explicit disconnect. This is an unofficial account-token client; Discord may restrict its use. A READY session does not prove that other clients can see an activity.
+
+Preview features: HTTPS add-on manifests, catalog browsing, add-on search, basic metadata, episodes, local saved titles, AVPlayer-compatible HTTPS video streams, Swift RPC settings, and a playback-driven presence/test card.
+
+Not migrated: existing accounts/sync, torrent/usenet, plugins, downloads, libmpv formats/advanced controls, subtitles/customization, debrid, integrations, and complete feature parity. No old RPC code is linked. Separate bundle ID com.nuvio.media.native prevents overwriting the existing app while testing.
+
+Build: run xcodegen generate inside NativeNuvio, then build the NativeNuvio scheme with Xcode. The branch-specific GitHub workflow produces an unsigned IPA.
+
+Upstream attribution: https://github.com/maanya145/BitChord-iOS and Kizzy (yzziK). See repository GPL-3.0 LICENSE.

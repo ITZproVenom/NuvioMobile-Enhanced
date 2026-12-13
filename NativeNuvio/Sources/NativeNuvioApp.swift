@@ -1,0 +1,232 @@
+import SwiftUI
+import AVKit
+
+@main
+struct NativeNuvioApp: App {
+    @Environment(\.scenePhase) private var scenePhase
+    @StateObject private var library = NativeLibrary()
+
+    var body: some Scene {
+        WindowGroup {
+            TabView {
+                NavigationStack { BrowseScreen(library: library) }
+                    .tabItem { Label("Home", systemImage: "house") }
+                NavigationStack { NativeSearchScreen(library: library) }
+                    .tabItem { Label("Search", systemImage: "magnifyingglass") }
+                NavigationStack { SavedScreen(library: library) }
+                    .tabItem { Label("Library", systemImage: "books.vertical") }
+                NavigationStack {
+                    List {
+                        NavigationLink { AddonScreen(library: library) } label: {
+                            Label("Add-ons", systemImage: "puzzlepiece.extension")
+                        }
+                        NavigationLink { NativeRPCSettings() } label: {
+                            Label("Discord RPC", systemImage: "person.wave.2")
+                        }
+                        Section("Native preview") {
+                            Text("SwiftUI • AVPlayer • STRATA Swift RPC")
+                            Text("This preview supports compatible HTTPS video streams. Torrent, plugin, advanced playback and account sync features are not yet migrated.")
+                                .font(.footnote).foregroundStyle(.secondary)
+                        }
+                    }.navigationTitle("Settings")
+                }.tabItem { Label("Settings", systemImage: "gear") }
+            }
+            .preferredColorScheme(.dark)
+            .onChange(of: scenePhase) { _, phase in
+                NativeRPC.shared.sceneChanged(active: phase == .active)
+            }
+        }
+    }
+}
+
+struct BrowseScreen: View {
+    @ObservedObject var library: NativeLibrary
+    @State private var rails: [NativeRail] = []
+    @State private var loading = false
+    @State private var message: String?
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 24) {
+                if loading { ProgressView().frame(maxWidth: .infinity) }
+                if library.addons.isEmpty {
+                    ContentUnavailableView("Add a media source", systemImage: "puzzlepiece.extension", description: Text("Open Settings → Add-ons and add your own compatible manifest."))
+                } else if rails.isEmpty && !loading {
+                    ContentUnavailableView("No catalog items", systemImage: "film", description: Text(message ?? "Pull to refresh."))
+                }
+                ForEach(rails) { rail in
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text(rail.title).font(.title2.bold()).padding(.horizontal)
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(alignment: .top, spacing: 12) {
+                                ForEach(rail.items) { item in
+                                    NavigationLink { DetailScreen(library: library, item: item) } label: { PosterCard(item: item) }
+                                        .buttonStyle(.plain)
+                                }
+                            }.padding(.horizontal)
+                        }
+                    }
+                }
+            }.padding(.vertical)
+        }
+        .navigationTitle("Nuvio")
+        .task(id: library.addons) { await refresh() }
+        .refreshable { await refresh() }
+    }
+    private func refresh() async {
+        loading = true; message = nil
+        defer { loading = false }
+        let result = await library.catalogs()
+        guard !Task.isCancelled else { return }
+        rails = result
+        if rails.isEmpty { message = "Check your add-on URL and network connection." }
+    }
+}
+
+struct PosterCard: View {
+    let item: NativeMedia
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            AsyncImage(url: item.poster.flatMap(URL.init(string:))) { image in
+                image.resizable().scaledToFill()
+            } placeholder: {
+                ZStack { Color.gray.opacity(0.2); Image(systemName: "film").foregroundStyle(.secondary) }
+            }.frame(width: 128, height: 190).clipped().clipShape(RoundedRectangle(cornerRadius: 12))
+            Text(item.name).font(.subheadline.weight(.medium)).lineLimit(2)
+        }.frame(width: 128, alignment: .leading)
+    }
+}
+
+struct NativeSearchScreen: View {
+    @ObservedObject var library: NativeLibrary
+    @State private var query = ""
+    @State private var results: [NativeMedia] = []
+    @State private var loading = false
+    var body: some View {
+        List {
+            if loading { ProgressView() }
+            ForEach(results) { item in
+                NavigationLink(item.name) { DetailScreen(library: library, item: item) }
+            }
+            if !loading && !query.isEmpty && results.isEmpty {
+                ContentUnavailableView.search(text: query)
+            }
+        }.navigationTitle("Search").searchable(text: $query)
+        .task(id: query) {
+            let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !term.isEmpty else { results = []; loading = false; return }
+            loading = true
+            do { try await Task.sleep(nanoseconds: 350_000_000) } catch { return }
+            let found = await library.search(term)
+            guard !Task.isCancelled else { return }
+            results = found
+            loading = false
+        }
+    }
+}
+
+struct SavedScreen: View {
+    @ObservedObject var library: NativeLibrary
+    var body: some View {
+        List {
+            ForEach(library.saved) { item in
+                NavigationLink(item.name) { DetailScreen(library: library, item: item) }
+            }.onDelete { library.removeSaved(at: $0) }
+        }.navigationTitle("Library")
+        .overlay { if library.saved.isEmpty { ContentUnavailableView("No saved titles", systemImage: "bookmark") } }
+    }
+}
+
+struct AddonScreen: View {
+    @ObservedObject var library: NativeLibrary
+    @State private var input = ""
+    @State private var error: String?
+    @State private var busy = false
+    var body: some View {
+        Form {
+            Section("Add a source") {
+                TextField("https://…/manifest.json", text: $input)
+                    .keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
+                Button(busy ? "Checking…" : "Add manifest") {
+                    busy = true; error = nil
+                    Task {
+                        defer { busy = false }
+                        do { try await library.add(input); input = "" }
+                        catch { self.error = error.localizedDescription }
+                    }
+                }.disabled(busy || input.isEmpty)
+                if let error { Text(error).foregroundStyle(.red) }
+            }
+            Section("Installed") {
+                ForEach(library.addons) { addon in
+                    VStack(alignment: .leading) {
+                        Text(addon.name)
+                        Text(addon.url).font(.caption).foregroundStyle(.secondary)
+                    }
+                }.onDelete { library.removeAddons(at: $0) }
+            }
+        }.navigationTitle("Add-ons")
+    }
+}
+
+struct DetailScreen: View {
+    @ObservedObject var library: NativeLibrary
+    let item: NativeMedia
+    @State private var metadata: NativeMeta?
+    @State private var streams: [NativeStream] = []
+    @State private var videoID: String?
+    @State private var videoTitle: String?
+    @State private var selected: NativePlayback?
+    @State private var loading = false
+    var body: some View {
+        List {
+            Section {
+                Text(metadata?.description ?? item.description ?? "No description available.")
+                Button(library.saved.contains(where: { $0.id == item.id }) ? "Remove from library" : "Save to library") { library.toggleSaved(item) }
+            }
+            if let videos = metadata?.videos, !videos.isEmpty {
+                Section("Episodes") {
+                    ForEach(videos) { video in
+                        Button {
+                            videoID = video.id
+                            videoTitle = video.title ?? video.name
+                        } label: {
+                            HStack {
+                                Text(video.title ?? video.name ?? video.id)
+                                if videoID == video.id { Spacer(); Image(systemName: "checkmark") }
+                            }
+                        }
+                    }
+                }
+            }
+            Section("Streams") {
+                if loading { ProgressView() }
+                ForEach(Array(streams.enumerated()), id: \.offset) { _, stream in
+                    if let raw = stream.url, let url = URL(string: raw), url.scheme?.lowercased() == "https" {
+                        Button(stream.title ?? stream.name ?? "Play video") {
+                            selected = NativePlayback(url: url, title: item.name, subtitle: videoTitle)
+                        }
+                    }
+                }
+                if !loading && streams.allSatisfy({ $0.url.flatMap(URL.init(string:))?.scheme?.lowercased() != "https" }) {
+                    Text("No compatible HTTPS video streams.").foregroundStyle(.secondary)
+                }
+            }
+        }
+        .navigationTitle(item.name)
+        .task {
+            metadata = await library.metadata(item)
+            if videoID == nil {
+                videoID = metadata?.videos?.first?.id ?? item.mediaID
+                videoTitle = metadata?.videos?.first?.title ?? metadata?.videos?.first?.name
+            }
+        }
+        .task(id: videoID) {
+            guard let videoID else { return }
+            loading = true
+            let found = await library.streams(type: item.type, id: videoID)
+            guard !Task.isCancelled else { return }
+            streams = found; loading = false
+        }
+        .sheet(item: $selected) { playback in NativePlayerScreen(playback: playback) }
+    }
+}
