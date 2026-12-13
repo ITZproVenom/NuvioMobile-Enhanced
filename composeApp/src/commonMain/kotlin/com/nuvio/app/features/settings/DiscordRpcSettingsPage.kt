@@ -17,6 +17,8 @@ import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -38,6 +40,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
@@ -97,6 +100,11 @@ import nuvio.composeapp.generated.resources.discord_rpc_status_waiting
 import nuvio.composeapp.generated.resources.discord_rpc_test_active
 import nuvio.composeapp.generated.resources.discord_rpc_test_button
 import nuvio.composeapp.generated.resources.discord_rpc_tos_notice
+import nuvio.composeapp.generated.resources.discord_rpc_token_button
+import nuvio.composeapp.generated.resources.discord_rpc_token_title
+import nuvio.composeapp.generated.resources.discord_rpc_token_label
+import nuvio.composeapp.generated.resources.discord_rpc_token_description
+import nuvio.composeapp.generated.resources.discord_rpc_token_connect
 import org.jetbrains.compose.resources.stringResource
 
 internal fun LazyListScope.discordRpcSettingsContent(
@@ -129,6 +137,7 @@ private fun DiscordRpcAccountSection(
 ) {
     val uiState = rememberDiscordRpcUiState()
     var showLogin by rememberSaveable { mutableStateOf(false) }
+    var showToken by remember { mutableStateOf(false) }
 
     SettingsSection(
         title = stringResource(Res.string.discord_rpc_section_account),
@@ -139,9 +148,20 @@ private fun DiscordRpcAccountSection(
                 isTablet = isTablet,
                 uiState = uiState,
                 onLoginClick = { showLogin = true },
+                onTokenClick = { showToken = true },
                 onLogoutClick = DiscordRpcRepository::logout,
             )
         }
+    }
+
+    if (showToken) {
+        DiscordTokenDialog(
+            onDismiss = { showToken = false },
+            onTokenReceived = { token ->
+                showToken = false
+                DiscordRpcRepository.login(token)
+            },
+        )
     }
 
     if (showLogin) {
@@ -301,6 +321,7 @@ private fun DiscordAccountRow(
     isTablet: Boolean,
     uiState: DiscordRpcUiState,
     onLoginClick: () -> Unit,
+    onTokenClick: () -> Unit,
     onLogoutClick: () -> Unit,
 ) {
     val horizontalPadding = if (isTablet) 20.dp else 16.dp
@@ -357,7 +378,7 @@ private fun DiscordAccountRow(
                     Text(
                         text = discordConnectionLabel(uiState),
                         style = MaterialTheme.typography.bodySmall,
-                        color = if (uiState.connectionState == DiscordGatewayState.Failed) {
+                        color = if (uiState.connectionState == DiscordGatewayState.Failed || uiState.connectionState == DiscordGatewayState.AuthenticationFailed) {
                             MaterialTheme.colorScheme.error
                         } else {
                             MaterialTheme.colorScheme.onSurfaceVariant
@@ -376,9 +397,14 @@ private fun DiscordAccountRow(
                     color = MaterialTheme.colorScheme.error,
                 )
             }
+            if (uiState.tokenExpired) {
+                Button(onClick = onLoginClick, enabled = !uiState.isLoggingIn) {
+                    Text(stringResource(Res.string.discord_rpc_login_button))
+                }
+            }
             OutlinedButton(
                 onClick = DiscordRpcRepository::sendTestPresence,
-                enabled = !uiState.isTestActive,
+                enabled = !uiState.isTestActive && !uiState.tokenExpired && !uiState.isLoggingIn,
             ) {
                 Text(stringResource(Res.string.discord_rpc_test_button))
             }
@@ -425,6 +451,12 @@ private fun DiscordAccountRow(
                     color = MaterialTheme.colorScheme.error,
                 )
             }
+        }
+        OutlinedButton(
+            onClick = onTokenClick,
+            enabled = !uiState.isLoggingIn,
+        ) {
+            Text(stringResource(Res.string.discord_rpc_token_button))
         }
         Text(
             text = stringResource(Res.string.discord_rpc_tos_notice),
@@ -501,6 +533,54 @@ private fun DiscordApplicationIdRow(
             }
         }
     }
+}
+
+@Composable
+private fun DiscordTokenDialog(
+    onDismiss: () -> Unit,
+    onTokenReceived: (String) -> Unit,
+) {
+    // Keep the credential in ephemeral UI state only, never saved instance state.
+    var draft by remember { mutableStateOf("") }
+    val candidate = draft.trim().removeSurrounding("\"")
+    val valid = candidate.isNotBlank() && candidate.none { it.isWhitespace() || it.isISOControl() }
+    fun dismiss() {
+        draft = ""
+        onDismiss()
+    }
+    AlertDialog(
+        onDismissRequest = { dismiss() },
+        title = { Text(stringResource(Res.string.discord_rpc_token_title)) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(stringResource(Res.string.discord_rpc_token_description))
+                OutlinedTextField(
+                    value = draft,
+                    onValueChange = { draft = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    label = { Text(stringResource(Res.string.discord_rpc_token_label)) },
+                    singleLine = true,
+                    visualTransformation = PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                enabled = valid,
+                onClick = {
+                    val submitted = candidate
+                    draft = ""
+                    onTokenReceived(submitted)
+                },
+            ) { Text(stringResource(Res.string.discord_rpc_token_connect)) }
+        },
+        dismissButton = {
+            TextButton(onClick = { dismiss() }) {
+                Text(stringResource(Res.string.discord_rpc_close))
+            }
+        },
+    )
 }
 
 @Composable
