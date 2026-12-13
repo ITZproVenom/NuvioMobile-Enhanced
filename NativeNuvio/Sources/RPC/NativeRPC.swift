@@ -1,0 +1,305 @@
+import Foundation
+import Security
+import SwiftUI
+import UIKit
+
+private struct RPCAccount: Codable {
+    let credential: String
+    let username: String
+}
+
+private enum RPCVault {
+    static let service = "com.nuvio.native.strata-rpc.v1"
+    static var query: [String: Any] {
+        [kSecClass as String: kSecClassGenericPassword,
+         kSecAttrService as String: service,
+         kSecAttrAccount as String: "account"]
+    }
+    static func read() throws -> RPCAccount? {
+        var q = query
+        q[kSecReturnData as String] = true
+        q[kSecMatchLimit as String] = kSecMatchLimitOne
+        var result: CFTypeRef?
+        let status = SecItemCopyMatching(q as CFDictionary, &result)
+        if status == errSecItemNotFound { return nil }
+        guard status == errSecSuccess, let data = result as? Data else {
+            throw NSError(domain: NSOSStatusErrorDomain, code: Int(status))
+        }
+        return try JSONDecoder().decode(RPCAccount.self, from: data)
+    }
+    static func save(_ account: RPCAccount) throws {
+        let data = try JSONEncoder().encode(account)
+        let attrs = [kSecValueData as String: data]
+        let status = SecItemUpdate(query as CFDictionary, attrs as CFDictionary)
+        if status == errSecSuccess { return }
+        guard status == errSecItemNotFound else {
+            throw NSError(domain: NSOSStatusErrorDomain, code: Int(status))
+        }
+        var q = query
+        q[kSecValueData as String] = data
+        q[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        let added = SecItemAdd(q as CFDictionary, nil)
+        guard added == errSecSuccess else {
+            throw NSError(domain: NSOSStatusErrorDomain, code: Int(added))
+        }
+    }
+    static func delete() throws {
+        let status = SecItemDelete(query as CFDictionary)
+        guard status == errSecSuccess || status == errSecItemNotFound else {
+            throw NSError(domain: NSOSStatusErrorDomain, code: Int(status))
+        }
+    }
+}
+
+/// STRATA-style host: one native gateway actor, a persistent Keychain account,
+/// and cached presence. No Kotlin, Ktor, WebView token capture, or legacy RPC fallback.
+@MainActor
+final class NativeRPC: ObservableObject {
+    static let shared = NativeRPC()
+    @Published private(set) var username: String?
+    @Published private(set) var status = "Disconnected"
+    @Published private(set) var enabled = false
+    @Published private(set) var validating = false
+    @Published private(set) var rejected = false
+    @Published private(set) var privateViewing = false
+
+    private var account: RPCAccount?
+    private var socket: DiscordGatewaySocket?
+    private var presence: DiscordPresence?
+    private var sendTask: Task<Void, Never>?
+    private var pollTask: Task<Void, Never>?
+    private var closeTask: Task<Void, Never>?
+    private var validation: Task<Void, Never>?
+    private var testTask: Task<Void, Never>?
+    private var testActive = false
+    private var revision = 0
+    private var lastSent: DiscordPresence?
+    private var foreground = true
+
+    private init() {
+        restore()
+    }
+
+    private func restore() {
+        do {
+            if let saved = try RPCVault.read() {
+                account = saved
+                username = saved.username
+                enabled = UserDefaults.standard.bool(forKey: "native.rpc.enabled")
+                status = "Account saved; waiting for playback"
+            }
+        } catch {
+            // A transient Keychain error must never erase the stored account.
+            status = "Keychain unavailable; retry when unlocked"
+        }
+    }
+
+    func connect(_ raw: String) {
+        let value = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !value.isEmpty, !value.contains(where: { $0.isWhitespace || $0.isNewline }), !validating else { return }
+        validating = true
+        status = "Validating account"
+        validation?.cancel()
+        validation = Task {
+            let result = await DiscordAccountService.fetchUserInfo(token: value)
+            guard !Task.isCancelled else { return }
+            validating = false
+            guard let user = result else {
+                status = account == nil ? "Validation failed" : "Validation failed; saved account retained"
+                return
+            }
+            let next = RPCAccount(credential: value, username: user.username)
+            do { try RPCVault.save(next) }
+            catch { status = "Keychain save failed; previous account retained"; return }
+            stopSocket()
+            account = next
+            username = next.username
+            rejected = false
+            enabled = true
+            UserDefaults.standard.set(true, forKey: "native.rpc.enabled")
+            status = "Account saved; waiting for playback"
+            publish()
+        }
+    }
+
+    func setEnabled(_ value: Bool) {
+        guard !value || account != nil else { return }
+        enabled = value
+        UserDefaults.standard.set(value, forKey: "native.rpc.enabled")
+        if value { publish() }
+        else { stopSocket(); status = "Sharing disabled" }
+    }
+
+    func setPrivateViewing(_ value: Bool) {
+        privateViewing = value
+        if value { stopSocket(); status = "Private viewing" }
+        else { publish() }
+    }
+
+    func forget() {
+        validation?.cancel()
+        validating = false
+        do { try RPCVault.delete() }
+        catch { status = "Keychain delete failed; account retained"; return }
+        testTask?.cancel()
+        testActive = false
+        stopSocket()
+        account = nil
+        username = nil
+        enabled = false
+        rejected = false
+        UserDefaults.standard.set(false, forKey: "native.rpc.enabled")
+        status = "Disconnected"
+    }
+
+    func sceneChanged(active: Bool) {
+        foreground = active
+        if active {
+            if account == nil { restore() }
+            if let socket, let presence, enabled, !privateViewing, !rejected {
+                let expected = revision
+                sendTask?.cancel()
+                sendTask = Task {
+                    await socket.retryNow()
+                    guard !Task.isCancelled, revision == expected else { return }
+                    await socket.sendActivity(presence)
+                }
+            } else { publish() }
+        }
+        // iOS may suspend a socket. The original gateway replays presence on resume.
+        // No audio trick, fake background execution, or perpetual task.
+    }
+
+    func update(title: String, subtitle: String?, start: Int64?, end: Int64?, playing: Bool) {
+        testTask?.cancel()
+        testActive = false
+        let detail = subtitle?.isEmpty == false ? subtitle : nil
+        let state = playing ? detail : ([detail, "Paused"].compactMap { $0 }.joined(separator: " · "))
+        let activity = DiscordActivity(
+            name: "Nuvio", state: state, details: String(title.prefix(128)),
+            type: DiscordActivityType.playing.rawValue,
+            statusDisplayType: DiscordStatusDisplayType.name.rawValue,
+            timestamps: playing ? DiscordTimestamps(start: start, end: end) : nil
+        )
+        let next = DiscordPresence(activities: [activity], afk: false, since: 0, status: "online")
+        presence = next
+        publish()
+    }
+
+    func clear() {
+        testTask?.cancel()
+        testActive = false
+        presence = nil
+        stopSocket()
+        if enabled && !rejected { status = "Account saved; waiting for playback" }
+    }
+
+    func test() {
+        guard enabled, !privateViewing, !rejected, !testActive, presence == nil else { return }
+        testActive = true
+        presence = DiscordPresence(activities: [
+            DiscordActivity(name: "Nuvio", details: "Native STRATA RPC test",
+                            type: DiscordActivityType.playing.rawValue,
+                            statusDisplayType: DiscordStatusDisplayType.name.rawValue,
+                            timestamps: DiscordTimestamps(start: Int64(Date().timeIntervalSince1970 * 1000)))
+        ], afk: false, since: 0, status: "online")
+        publish()
+        testTask = Task {
+            try? await Task.sleep(nanoseconds: 60_000_000_000)
+            guard !Task.isCancelled, testActive else { return }
+            clear()
+        }
+    }
+
+    private func publish() {
+        guard enabled, !privateViewing, !rejected, let account, let presence else { return }
+        guard presence != lastSent || socket == nil else { return }
+        if socket == nil {
+            let next = DiscordGatewaySocket(token: account.credential)
+            socket = next
+            status = "Connecting / resuming"
+            let expected = revision
+            pollTask = Task {
+                while !Task.isCancelled, revision == expected, socket === next {
+                    let refused = await next.isAuthenticationRejected()
+                    let ready = await next.isConnected()
+                    guard !Task.isCancelled, revision == expected, socket === next else { return }
+                    if refused {
+                        rejected = true
+                        stopSocket()
+                        status = "Discord rejected authentication (4004); account retained. Reconnect explicitly."
+                        return
+                    }
+                    status = ready ? "Gateway ready; activity queued (visibility unverified)" : "Connecting / resuming"
+                    try? await Task.sleep(nanoseconds: 1_000_000_000)
+                }
+            }
+        }
+        guard let socket else { return }
+        let previous = sendTask
+        previous?.cancel()
+        let priorClose = closeTask
+        let expected = revision
+        lastSent = presence
+        sendTask = Task {
+            await priorClose?.value
+            await previous?.value
+            guard !Task.isCancelled, revision == expected, self.socket === socket else { return }
+            await socket.connect()
+            await socket.sendActivity(presence)
+        }
+    }
+
+    private func stopSocket() {
+        revision += 1
+        let previous = sendTask
+        previous?.cancel()
+        sendTask = nil
+        pollTask?.cancel()
+        pollTask = nil
+        lastSent = nil
+        guard let old = socket else { return }
+        socket = nil
+        let prior = closeTask
+        closeTask = Task {
+            await prior?.value
+            await previous?.value
+            await old.clearActivity()
+            await old.close()
+        }
+    }
+}
+
+struct NativeRPCSettings: View {
+    @ObservedObject var rpc = NativeRPC.shared
+    @State private var credential = ""
+    @State private var consent = false
+
+    var body: some View {
+        Form {
+            Section("Connection") {
+                Text(rpc.status)
+                if let username = rpc.username {
+                    LabeledContent("Account", value: username)
+                    Toggle("Share viewing activity", isOn: Binding(get: { rpc.enabled }, set: rpc.setEnabled))
+                    Button("Send test presence") { rpc.test() }.disabled(!rpc.enabled || rpc.rejected || rpc.privateViewing)
+                    Button("Disconnect and forget", role: .destructive) { rpc.forget() }
+                }
+                Toggle("I understand the account risk", isOn: $consent)
+                SecureField("Account credential", text: $credential)
+                    .textContentType(.password).autocorrectionDisabled().textInputAutocapitalization(.never)
+                Button(rpc.validating ? "Validating…" : "Validate and connect") {
+                    let submitted = credential
+                    credential = ""
+                    rpc.connect(submitted)
+                }.disabled(!consent || credential.isEmpty || rpc.validating)
+            }
+            Section("Privacy") {
+                Toggle("Private viewing", isOn: Binding(get: { rpc.privateViewing }, set: rpc.setPrivateViewing))
+                Text("Unofficial BitChord gateway, using the same Swift transport revision as STRATA. Discord may restrict account-token clients. Only viewing activity from this app is shared; iOS may suspend connections in the background.")
+                    .font(.footnote)
+            }
+        }.navigationTitle("Discord RPC")
+        .onDisappear { credential = "" }
+    }
+}
