@@ -57,11 +57,50 @@ struct NativeCatalog: Codable, Hashable {
     var name: String?
     var extra: [Extra]?
 }
+struct NativeAddonResource: Codable, Hashable {
+    let name: String
+    let types: [String]?
+    let idPrefixes: [String]?
+
+    init(from decoder: Decoder) throws {
+        if let scalar = try? decoder.singleValueContainer().decode(String.self) {
+            name = scalar; types = nil; idPrefixes = nil
+            return
+        }
+        let fields = try decoder.container(keyedBy: CodingKeys.self)
+        name = try fields.decode(String.self, forKey: .name)
+        types = try fields.decodeIfPresent([String].self, forKey: .types)
+        idPrefixes = try fields.decodeIfPresent([String].self, forKey: .idPrefixes)
+    }
+    private enum CodingKeys: String, CodingKey { case name, types, idPrefixes }
+
+    func accepts(_ type: String, id: String, fallbackTypes: [String]?, fallbackPrefixes: [String]?) -> Bool {
+        let allowedTypes = types ?? fallbackTypes
+        let allowedPrefixes = idPrefixes ?? fallbackPrefixes
+        return (allowedTypes?.contains(type) ?? true) &&
+            (allowedPrefixes?.contains(where: { id.hasPrefix($0) }) ?? true)
+    }
+}
+
 struct NativeAddon: Codable, Hashable, Identifiable {
     var url: String
     var name: String
     var catalogs: [NativeCatalog]
+    var resources: [NativeAddonResource]? = nil
+    var types: [String]? = nil
+    var idPrefixes: [String]? = nil
+    var version: String? = nil
+    var description: String? = nil
     var id: String { url }
+
+    func supports(_ resource: String, type: String, id: String) -> Bool {
+        // Older saved manifests did not retain resource capabilities.
+        // A refresh will replace that legacy unknown state.
+        guard let resources else { return true }
+        return resources.contains {
+            $0.name == resource && $0.accepts(type, id: id, fallbackTypes: types, fallbackPrefixes: idPrefixes)
+        }
+    }
 }
 struct NativeRail: Identifiable {
     var id: String
@@ -74,6 +113,11 @@ struct NativeRail: Identifiable {
 private struct Manifest: Decodable {
     var name: String
     var catalogs: [NativeCatalog]?
+    var resources: [NativeAddonResource]?
+    var types: [String]?
+    var idPrefixes: [String]?
+    var version: String?
+    var description: String?
 }
 private struct CatalogResponse: Decodable { var metas: [NativeMedia] }
 private struct MetaResponse: Decodable { var meta: NativeMeta }
@@ -110,9 +154,17 @@ final class NativeLibrary: ObservableObject {
     private func fetch<T: Decodable>(_ url: URL, as type: T.Type) async throws -> T {
         var request = URLRequest(url: url)
         request.timeoutInterval = 20
-        let (data, response) = try await BitChordHTTP.session.data(for: request)
-        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode), data.count <= 16_777_216 else {
+        let (bytes, response) = try await BitChordHTTP.session.bytes(for: request)
+        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
+              response.url?.scheme?.lowercased() == "https",
+              response.expectedContentLength <= 16_777_216 else {
             throw NativeSourceError.invalidResponse
+        }
+        var data = Data()
+        for try await byte in bytes {
+            try Task.checkCancellation()
+            guard data.count < 16_777_216 else { throw NativeSourceError.invalidResponse }
+            data.append(byte)
         }
         return try JSONDecoder().decode(type, from: data)
     }
@@ -121,13 +173,30 @@ final class NativeLibrary: ObservableObject {
         var raw = input.trimmingCharacters(in: .whitespacesAndNewlines)
         if raw.lowercased().hasPrefix("stremio://") { raw = "https://" + raw.dropFirst("stremio://".count) }
         guard let url = URL(string: raw), url.scheme?.lowercased() == "https",
-              url.host != nil, url.lastPathComponent == "manifest.json" else { throw NativeSourceError.invalidURL }
+              url.host != nil, url.user == nil, url.password == nil, url.fragment == nil,
+              url.lastPathComponent == "manifest.json" else { throw NativeSourceError.invalidURL }
         let owner = profileID
         let manifest = try await fetch(url, as: Manifest.self)
         guard owner == profileID, !Task.isCancelled else { throw CancellationError() }
-        let addon = NativeAddon(url: url.absoluteString, name: manifest.name, catalogs: manifest.catalogs ?? [])
-        addons.removeAll { $0.id == addon.id }
-        addons.append(addon)
+        let addon = NativeAddon(url: url.absoluteString, name: manifest.name, catalogs: manifest.catalogs ?? [],
+                                resources: manifest.resources, types: manifest.types, idPrefixes: manifest.idPrefixes,
+                                version: manifest.version, description: manifest.description)
+        if let index = addons.firstIndex(where: { $0.id == addon.id }) { addons[index] = addon }
+        else { addons.append(addon) }
+        persistAddons()
+    }
+    func refreshAddon(_ addon: NativeAddon) async throws {
+        let owner = profileID
+        guard addons.contains(where: { $0.id == addon.id }), let url = URL(string: addon.url) else { return }
+        let manifest = try await fetch(url, as: Manifest.self)
+        guard owner == profileID, !Task.isCancelled, let index = addons.firstIndex(where: { $0.id == addon.id }) else { return }
+        addons[index] = NativeAddon(url: addon.url, name: manifest.name, catalogs: manifest.catalogs ?? [],
+                                   resources: manifest.resources, types: manifest.types, idPrefixes: manifest.idPrefixes,
+                                   version: manifest.version, description: manifest.description)
+        persistAddons()
+    }
+    func moveAddons(from indices: IndexSet, to destination: Int) {
+        addons.move(fromOffsets: indices, toOffset: destination)
         persistAddons()
     }
     func removeAddons(at indices: IndexSet) {
@@ -168,6 +237,7 @@ final class NativeLibrary: ObservableObject {
     }
 
     func catalogs() async -> [NativeRail] {
+        let owner = profileID
         var rails: [NativeRail] = []
         for addon in addons {
             for catalog in addon.catalogs where !(catalog.extra ?? []).contains(where: { $0.isRequired == true }) {
@@ -179,7 +249,7 @@ final class NativeLibrary: ObservableObject {
                                         title: catalog.name ?? addon.name, items: response.metas.filter { seen.insert($0.id).inserted }, addon: addon, catalog: catalog))
             }
         }
-        return rails
+        return owner == profileID && !Task.isCancelled ? rails : []
     }
 
     func catalogPage(_ rail: NativeRail, skip: Int) async throws -> [NativeMedia] {
@@ -193,30 +263,35 @@ final class NativeLibrary: ObservableObject {
     }
 
     func search(_ term: String) async -> [NativeMedia] {
+        let owner = profileID
         var result: [NativeMedia] = []; var seen = Set<String>()
         for addon in addons {
-            for catalog in addon.catalogs where (catalog.extra ?? []).contains(where: { $0.name == "search" }) {
+            for catalog in addon.catalogs where (catalog.extra ?? []).contains(where: { $0.name == "search" }) &&
+                !(catalog.extra ?? []).contains(where: { $0.isRequired == true && $0.name != "search" }) {
                 guard !Task.isCancelled else { return [] }
                 guard let url = Self.endpoint(addon, resource: "catalog", type: catalog.type, id: catalog.id, search: term),
                       let response = try? await fetch(url, as: CatalogResponse.self) else { continue }
                 result += response.metas.filter { seen.insert($0.id).inserted }
             }
         }
-        return result
+        return owner == profileID && !Task.isCancelled ? result : []
     }
 
     func metadata(_ item: NativeMedia) async -> NativeMeta? {
-        for addon in addons {
+        let owner = profileID
+        for addon in addons where addon.supports("meta", type: item.type, id: item.mediaID) {
+            guard owner == profileID, !Task.isCancelled else { return nil }
             guard let url = Self.endpoint(addon, resource: "meta", type: item.type, id: item.mediaID) else { continue }
-            if let response = try? await fetch(url, as: MetaResponse.self) { return response.meta }
+            if let response = try? await fetch(url, as: MetaResponse.self), owner == profileID, !Task.isCancelled { return response.meta }
         }
         return nil
     }
 
     func streams(type: String, id: String) async -> [NativeStream] {
+        let owner = profileID
         var result: [NativeStream] = []; var seen = Set<String>()
-        for addon in addons {
-            guard !Task.isCancelled else { return [] }
+        for addon in addons where addon.supports("stream", type: type, id: id) {
+            guard owner == profileID, !Task.isCancelled else { return [] }
             guard let url = Self.endpoint(addon, resource: "stream", type: type, id: id),
                   let response = try? await fetch(url, as: StreamResponse.self) else { continue }
             result += response.streams.compactMap { stream in
@@ -227,14 +302,14 @@ final class NativeLibrary: ObservableObject {
                 return entry
             }
         }
-        return result
+        return owner == profileID && !Task.isCancelled ? result : []
     }
 
     func subtitles(type: String, id: String) async -> [NativeExternalSubtitle] {
         let owner = profileID
         var output: [NativeExternalSubtitle] = []
         var seen = Set<String>()
-        for addon in addons {
+        for addon in addons where addon.supports("subtitles", type: type, id: id) {
             guard owner == profileID, !Task.isCancelled else { return [] }
             guard let url = Self.endpoint(addon, resource: "subtitles", type: type, id: id),
                   let response = try? await fetch(url, as: SubtitleResponse.self) else { continue }

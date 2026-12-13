@@ -62,6 +62,17 @@ final class NativeModelTests: XCTestCase {
         XCTAssertEqual(entries.first?.name, "A & B")
         XCTAssertEqual(entries.first?.size, 10)
     }
+    func testAddonResourceNegotiation() throws {
+        let json = #"{"url":"https://example.test/manifest.json","name":"Fixture","catalogs":[],"types":["movie","series"],"idPrefixes":["tt"],"resources":["meta",{"name":"stream","types":["series"],"idPrefixes":["tt123"]}]}"#
+        let addon = try JSONDecoder().decode(NativeAddon.self, from: Data(json.utf8))
+        XCTAssertTrue(addon.supports("meta", type: "movie", id: "tt999"))
+        XCTAssertFalse(addon.supports("meta", type: "movie", id: "other"))
+        XCTAssertTrue(addon.supports("stream", type: "series", id: "tt123:1:1"))
+        XCTAssertFalse(addon.supports("stream", type: "movie", id: "tt123"))
+        XCTAssertFalse(addon.supports("subtitles", type: "series", id: "tt123"))
+        let roundTrip = try JSONDecoder().decode(NativeAddon.self, from: JSONEncoder().encode(addon))
+        XCTAssertEqual(roundTrip, addon)
+    }
     func testWatchProgressClampsAndMarksComplete() {
         let media = NativeMedia(mediaID: "demo", type: "movie", name: "Demo", poster: nil, description: nil)
         let entry = NativeWatchEntry(media: media, videoID: "demo", subtitle: nil, position: 105, duration: 100, updated: Date())

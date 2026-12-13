@@ -250,10 +250,22 @@ struct AddonScreen: View {
                     VStack(alignment: .leading) {
                         Text(addon.name)
                         Text(URL(string: addon.url)?.host ?? "Add-on").font(.caption).foregroundStyle(.secondary)
+                        if let version = addon.version { Text("Version " + version).font(.caption2).foregroundStyle(.secondary) }
+                        if let description = addon.description { Text(description).font(.caption).lineLimit(3) }
+                        Button("Refresh manifest", systemImage: "arrow.clockwise") {
+                            busy = true; error = nil
+                            Task {
+                                defer { busy = false }
+                                do { try await library.refreshAddon(addon) }
+                                catch { self.error = "Could not refresh the manifest." }
+                            }
+                        }.buttonStyle(.borderless).disabled(busy)
                     }
                 }.onDelete { library.removeAddons(at: $0) }
+                 .onMove { library.moveAddons(from: $0, to: $1) }
             }
         }.navigationTitle("Add-ons")
+        .toolbar { EditButton() }
     }
 }
 
