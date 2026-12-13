@@ -6,9 +6,9 @@ No Kotlin/Compose framework or bridge may enter the new target.
 | Area | Implemented in source | Remaining / verification |
 | --- | --- | --- |
 | Native UI | Home, search, details, library, settings, live TV | original UI parity, accessibility and iPad checks |
-| Add-ons | HTTPS manifest, catalog, metadata, streams, search, external subtitles | complete resource negotiation, pagination, configuration and sync |
+| Add-ons | HTTPS manifest, catalog and pagination, metadata, streams, search, external subtitles | complete resource negotiation, configuration and sync |
 | Playback | AVPlayer, resume, seek, speed, embedded tracks, SRT/VTT overlay | MPV format parity, custom headers, ASS, advanced rendering, casting |
-| Library | saved items, local profiles, history, watched/unwatched | collections, cross-device account and watch tracking |
+| Library | saved items, collections, local profiles, history, watched/unwatched | cross-device account and watch tracking |
 | Offline | direct file downloads, cancel, delete, Files video import | background/resumable queue, HLS, batch, profile isolation |
 | Live TV | HTTPS M3U playlist, search | EPG, groups, provider authentication, catch-up |
 | RPC | original STRATA-pinned Swift gateway, Keychain, test and playback presence | real device/account validation, server-side visibility |

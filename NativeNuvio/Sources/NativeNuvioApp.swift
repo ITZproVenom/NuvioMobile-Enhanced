@@ -8,6 +8,7 @@ struct NativeNuvioApp: App {
     @StateObject private var profiles = NativeProfiles.shared
     @StateObject private var history = NativeHistory.shared
     @StateObject private var downloads = NativeDownloads.shared
+    @StateObject private var collections = NativeCollections.shared
 
     var body: some Scene {
         WindowGroup {
@@ -28,6 +29,7 @@ struct NativeNuvioApp: App {
                                 NativeRPC.shared.setEnabled(false)
                                 library.activateProfile(profile)
                                 history.activateProfile(profile)
+                                collections.activateProfile(profile)
                             }
                         } label: {
                             Label(profiles.activeName, systemImage: "person.crop.circle")
@@ -55,6 +57,7 @@ struct NativeNuvioApp: App {
             .id(profiles.activeID)
             .environmentObject(history)
             .environmentObject(downloads)
+            .environmentObject(collections)
             .preferredColorScheme(.dark)
             .onChange(of: scenePhase) { _, phase in
                 NativeRPC.shared.sceneChanged(active: phase == .active)
@@ -100,7 +103,11 @@ struct BrowseScreen: View {
                 }
                 ForEach(rails) { rail in
                     VStack(alignment: .leading, spacing: 10) {
-                        Text(rail.title).font(.title2.bold()).padding(.horizontal)
+                        HStack {
+                            Text(rail.title).font(.title2.bold())
+                            Spacer()
+                            NavigationLink("See all") { NativeCatalogScreen(library: library, rail: rail) }.font(.subheadline)
+                        }.padding(.horizontal)
                         ScrollView(.horizontal, showsIndicators: false) {
                             HStack(alignment: .top, spacing: 12) {
                                 ForEach(rail.items) { item in
@@ -171,13 +178,45 @@ struct NativeSearchScreen: View {
 
 struct SavedScreen: View {
     @ObservedObject var library: NativeLibrary
+    @EnvironmentObject private var collections: NativeCollections
+    @State private var create = false
+    @State private var name = ""
+    @State private var query = ""
+    private var filtered: [NativeMedia] {
+        query.isEmpty ? library.saved : library.saved.filter { $0.name.localizedCaseInsensitiveContains(query) }
+    }
     var body: some View {
         List {
-            ForEach(library.saved) { item in
-                NavigationLink(item.name) { DetailScreen(library: library, item: item) }
-            }.onDelete { library.removeSaved(at: $0) }
-        }.navigationTitle("Library")
-        .overlay { if library.saved.isEmpty { ContentUnavailableView("No saved titles", systemImage: "bookmark") } }
+            Section("Collections") {
+                ForEach(collections.items) { collection in
+                    NavigationLink {
+                        NativeCollectionScreen(library: library, collectionID: collection.id)
+                    } label: {
+                        HStack {
+                            Label(collection.name, systemImage: "folder")
+                            Spacer()
+                            Text("\(collection.media.count)").foregroundStyle(.secondary)
+                        }
+                    }
+                }.onDelete { offsets in
+                    let ids = offsets.map { collections.items[$0].id }
+                    for id in ids { collections.remove(id) }
+                }
+                Button("New collection", systemImage: "plus") { create = true }
+            }
+            Section("Saved titles") {
+                ForEach(filtered) { item in
+                    NavigationLink(item.name) { DetailScreen(library: library, item: item) }
+                        .swipeActions { Button("Remove", role: .destructive) { library.toggleSaved(item) } }
+                }
+                if filtered.isEmpty { Text("No saved titles").foregroundStyle(.secondary) }
+            }
+        }.navigationTitle("Library").searchable(text: $query)
+        .alert("New collection", isPresented: $create) {
+            TextField("Name", text: $name)
+            Button("Create") { collections.create(name); name = "" }
+            Button("Cancel", role: .cancel) { name = "" }
+        }
     }
 }
 
@@ -219,6 +258,7 @@ struct DetailScreen: View {
     var initialVideoID: String? = nil
     @EnvironmentObject private var history: NativeHistory
     @EnvironmentObject private var downloads: NativeDownloads
+    @EnvironmentObject private var collections: NativeCollections
     @State private var metadata: NativeMeta?
     @State private var streams: [NativeStream] = []
     @State private var externalSubtitles: [NativeExternalSubtitle] = []
@@ -232,6 +272,18 @@ struct DetailScreen: View {
             Section {
                 Text(metadata?.description ?? item.description ?? "No description available.")
                 Button(library.saved.contains(where: { $0.id == item.id }) ? "Remove from library" : "Save to library") { library.toggleSaved(item) }
+                if !collections.items.isEmpty {
+                    Menu("Collections", systemImage: "folder") {
+                        ForEach(collections.items) { collection in
+                            Button {
+                                collections.toggle(item, in: collection.id)
+                            } label: {
+                                if collection.media.contains(where: { $0.id == item.id }) { Label(collection.name, systemImage: "checkmark") }
+                                else { Text(collection.name) }
+                            }
+                        }
+                    }
+                }
                 if item.type == "movie" {
                     let watched = history.isWatched(media: item, videoID: item.mediaID)
                     Button(watched ? "Mark unwatched" : "Mark watched", systemImage: watched ? "circle" : "checkmark.circle") {

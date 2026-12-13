@@ -6,6 +6,10 @@ final class NativeModelTests: XCTestCase {
         XCTAssertEqual(NativeProfileStorage.key("native.saved", id: "default"), "native.saved")
         XCTAssertNotEqual(NativeProfileStorage.key("native.saved", id: "one"), NativeProfileStorage.key("native.saved", id: "two"))
     }
+    func testCollectionNameNormalization() {
+        XCTAssertEqual(NativeCollections.normalizedName("  Favorites  "), "Favorites")
+        XCTAssertEqual(NativeCollections.normalizedName(String(repeating: "a", count: 90)).count, 60)
+    }
     func testCatalogEndpointEscapesSearchAndPreservesManifestPrefix() throws {
         let addon = NativeAddon(url: "https://example.test/config/manifest.json", name: "Test", catalogs: [])
         let url = try XCTUnwrap(NativeLibrary.endpoint(addon, resource: "catalog", type: "movie", id: "popular", search: "a/b & c"))

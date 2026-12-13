@@ -67,6 +67,9 @@ struct NativeRail: Identifiable {
     var id: String
     var title: String
     var items: [NativeMedia]
+    var addon: NativeAddon? = nil
+    var catalog: NativeCatalog? = nil
+    var canPaginate: Bool { catalog?.extra?.contains(where: { $0.name == "skip" }) == true }
 }
 private struct Manifest: Decodable {
     var name: String
@@ -173,10 +176,20 @@ final class NativeLibrary: ObservableObject {
                       let response = try? await fetch(url, as: CatalogResponse.self), !response.metas.isEmpty else { continue }
                 var seen = Set<String>()
                 rails.append(NativeRail(id: addon.id + ":" + catalog.type + ":" + catalog.id,
-                                        title: catalog.name ?? addon.name, items: response.metas.filter { seen.insert($0.id).inserted }))
+                                        title: catalog.name ?? addon.name, items: response.metas.filter { seen.insert($0.id).inserted }, addon: addon, catalog: catalog))
             }
         }
         return rails
+    }
+
+    func catalogPage(_ rail: NativeRail, skip: Int) async throws -> [NativeMedia] {
+        guard let addon = rail.addon, let catalog = rail.catalog, rail.canPaginate,
+              addons.contains(where: { $0.id == addon.id }),
+              let url = Self.endpoint(addon, resource: "catalog", type: catalog.type, id: catalog.id, skip: skip) else { return [] }
+        let owner = profileID
+        let response = try await fetch(url, as: CatalogResponse.self)
+        guard owner == profileID, !Task.isCancelled else { throw CancellationError() }
+        return response.metas
     }
 
     func search(_ term: String) async -> [NativeMedia] {
