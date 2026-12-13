@@ -182,16 +182,27 @@ internal object DiscordRpcRepository {
     // BitChord's lifecycle: a refused credential stops transport, never deletes stored credentials.
     private var authenticationRejected = false
     private var loginJob: Job? = null
+    private var credentialReadRetryAfterEpochMs = 0L
 
     fun ensureLoaded() {
         if (hasLoaded) return
-        hasLoaded = true
+        if (nowEpochMs() < credentialReadRetryAfterEpochMs) return
         val settings = DiscordRpcStorage.loadSettingsPayload()
             ?.let { payload -> runCatching { json.decodeFromString<DiscordRpcSettings>(payload) }.getOrNull() }
             ?: DiscordRpcSettings()
         val user = DiscordRpcStorage.loadUserPayload()
             ?.let { payload -> runCatching { json.decodeFromString<DiscordRpcUser>(payload) }.getOrNull() }
-        val storedToken = runCatching { DiscordRpcStorage.loadToken() }.getOrNull()?.takeIf { it.isNotBlank() }
+        val storedToken = try {
+            DiscordRpcStorage.loadToken()?.takeIf { it.isNotBlank() }
+        } catch (error: Exception) {
+            credentialReadRetryAfterEpochMs = nowEpochMs() + 2_000L
+            _uiState.update {
+                it.copy(settings = settings, lastError = "Secure storage is temporarily unavailable. Nuvio will retry.")
+            }
+            return
+        }
+        credentialReadRetryAfterEpochMs = 0L
+        hasLoaded = true
         token = storedToken
         _uiState.value = DiscordRpcUiState(
             isSupported = DiscordRpcPlatform.isSupported,
@@ -231,6 +242,8 @@ internal object DiscordRpcRepository {
             DiscordRpcStorage.saveSettingsPayload(json.encodeToString(enabledSettings))
             DiscordRpcStorage.saveUserPayload(json.encodeToString(user))
             token = normalized
+            credentialReadRetryAfterEpochMs = 0L
+            hasLoaded = true
             InAppLogger.info(TAG, "Logged in as ${user.displayName}")
             _uiState.update {
                 it.copy(
@@ -441,7 +454,11 @@ internal object DiscordRpcRepository {
         } catch (error: Exception) {
             val message = error.message ?: error::class.simpleName.orEmpty()
             InAppLogger.error(TAG, "Unable to update presence: $message")
-            _uiState.update { it.copy(lastError = message) }
+            if (rpc === client) {
+                lastSignature = null
+                lastStartEpochMs = null
+                _uiState.update { it.copy(lastError = message) }
+            }
         }
     }
 

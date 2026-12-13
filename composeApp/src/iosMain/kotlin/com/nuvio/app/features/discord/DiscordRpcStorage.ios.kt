@@ -35,7 +35,7 @@ internal actual object DiscordRpcStorage {
         }
     }
 
-    actual fun loadToken(): String? = runCatching { readToken() }.getOrNull()
+    actual fun loadToken(): String? = readToken()
 
     actual fun saveToken(token: String?) {
         writeToken(token?.takeIf { it.isNotBlank() })
