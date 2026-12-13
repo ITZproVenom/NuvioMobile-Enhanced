@@ -15,6 +15,7 @@ struct NativePlayback: Identifiable {
     var media: NativeMedia? = nil
     var videoID: String? = nil
     var isLive: Bool = false
+    var externalSubtitles: [NativeExternalSubtitle] = []
 }
 
 @MainActor
@@ -31,6 +32,12 @@ final class NativePlayer: ObservableObject {
     @Published private(set) var subtitleTracks: [NativeTrack] = []
     @Published private(set) var selectedAudio: Int? = nil
     @Published private(set) var selectedSubtitle: Int? = nil
+    @Published private(set) var externalCaption = ""
+    @Published private(set) var externalSelection: String?
+    @Published private(set) var subtitleError: String?
+    private var externalCues: [NativeSubtitleCue] = []
+    private var externalTask: Task<Void, Never>?
+    private var externalRevision = 0
     private var audioGroup: AVMediaSelectionGroup?
     private var subtitleGroup: AVMediaSelectionGroup?
     private var tracksTask: Task<Void, Never>?
@@ -75,6 +82,7 @@ final class NativePlayer: ObservableObject {
         let playing = player.timeControlStatus == .playing
         let seconds = player.currentTime().seconds
         guard seconds.isFinite else { return }
+        externalCaption = NativeSubtitleParser.caption(at: seconds, cues: externalCues)
         let now = Int64(Date().timeIntervalSince1970 * 1000)
         let rate = Double(max(0.25, speed))
         let start = now - Int64(max(0, seconds) / rate * 1000)
@@ -124,6 +132,7 @@ final class NativePlayer: ObservableObject {
         selectedAudio = index
     }
     func chooseSubtitle(_ index: Int?) {
+        clearExternalSubtitle()
         guard let group = subtitleGroup else { return }
         if let index {
             guard group.options.indices.contains(index) else { return }
@@ -133,6 +142,52 @@ final class NativePlayer: ObservableObject {
             player.currentItem?.select(nil, in: group)
         }
         selectedSubtitle = index
+    }
+
+    func clearExternalSubtitle() {
+        externalRevision += 1
+        externalTask?.cancel()
+        externalTask = nil
+        externalSelection = nil
+        externalCues = []
+        externalCaption = ""
+        subtitleError = nil
+    }
+
+    func chooseExternalSubtitle(_ sub: NativeExternalSubtitle) {
+        clearExternalSubtitle()
+        guard let url = URL(string: sub.url), url.scheme?.lowercased() == "https", url.host != nil else {
+            subtitleError = "Unsupported subtitle URL"; return
+        }
+        if let group = subtitleGroup, group.allowsEmptySelection {
+            player.currentItem?.select(nil, in: group)
+            selectedSubtitle = nil
+        }
+        externalSelection = sub.url
+        let expected = externalRevision
+        externalTask = Task {
+            do {
+                var request = URLRequest(url: url)
+                request.timeoutInterval = 15
+                let (bytes, response) = try await BitChordHTTP.session.bytes(for: request)
+                guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else { throw URLError(.badServerResponse) }
+                var data = Data()
+                for try await byte in bytes {
+                    guard !Task.isCancelled, externalRevision == expected else { return }
+                    guard data.count < 2_097_152 else { throw URLError(.dataLengthExceedsMaximum) }
+                    data.append(byte)
+                }
+                guard !Task.isCancelled, externalRevision == expected else { return }
+                let text = String(data: data, encoding: .utf8) ?? String(data: data, encoding: .utf16) ?? ""
+                let cues = NativeSubtitleParser.parse(text)
+                guard !cues.isEmpty else { subtitleError = "Unsupported or empty subtitle file"; externalSelection = nil; return }
+                externalCues = cues
+            } catch {
+                guard !Task.isCancelled, externalRevision == expected else { return }
+                subtitleError = "Could not load external subtitle"
+                externalSelection = nil
+            }
+        }
     }
 
     func seek(by seconds: Double) {
@@ -164,6 +219,7 @@ final class NativePlayer: ObservableObject {
         started = false
         tracksTask?.cancel()
         tracksTask = nil
+        clearExternalSubtitle()
         player.pause()
         NativeRPC.shared.clear()
     }
@@ -172,12 +228,26 @@ final class NativePlayer: ObservableObject {
 struct NativePlayerScreen: View {
     @StateObject private var model: NativePlayer
     @Environment(\.dismiss) private var dismiss
-    private let timer = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
+    private let timer = Timer.publish(every: 0.25, on: .main, in: .common).autoconnect()
     init(playback: NativePlayback) { _model = StateObject(wrappedValue: NativePlayer(playback)) }
     var body: some View {
         NavigationStack {
             VStack {
-                VideoPlayer(player: model.player)
+                VideoPlayer(player: model.player, videoOverlay: {
+                    VStack {
+                        Spacer()
+                        if !model.externalCaption.isEmpty {
+                            Text(model.externalCaption)
+                                .font(.system(size: 22, weight: .semibold))
+                                .multilineTextAlignment(.center)
+                                .foregroundStyle(.white)
+                                .padding(8)
+                                .background(.black.opacity(0.75), in: RoundedRectangle(cornerRadius: 6))
+                                .padding(.bottom, 48)
+                        }
+                    }.frame(maxWidth: .infinity).allowsHitTesting(false)
+                })
+                if let subtitleError = model.subtitleError { Text(subtitleError).font(.caption).foregroundStyle(.orange) }
                 if let error = model.error { Text(error).foregroundStyle(.red) }
                 Text(model.playback.title).font(.headline).padding()
                 HStack {
@@ -193,9 +263,17 @@ struct NativePlayerScreen: View {
                             }
                         }
                     }
-                    if !model.subtitleTracks.isEmpty {
+                    if !model.subtitleTracks.isEmpty || !model.playback.externalSubtitles.isEmpty {
                         Menu("Subtitles", systemImage: "captions.bubble") {
                             Button("Off") { model.chooseSubtitle(nil) }
+                            ForEach(model.playback.externalSubtitles, id: \.url) { sub in
+                                Button {
+                                    model.chooseExternalSubtitle(sub)
+                                } label: {
+                                    if model.externalSelection == sub.url { Label(sub.label, systemImage: "checkmark") }
+                                    else { Text(sub.label + " (external)") }
+                                }
+                            }
                             ForEach(model.subtitleTracks) { track in
                                 Button {
                                     model.chooseSubtitle(track.id)

@@ -17,6 +17,24 @@ final class NativeModelTests: XCTestCase {
         XCTAssertEqual(channels.count, 1)
         XCTAssertEqual(channels.first?.name, "Channel One")
     }
+    func testExternalSubtitlesSRTAndVTT() {
+        let srt = "1\r\n00:00:01,200 --> 00:00:03,000\r\n<i>Hello</i>\r\n\r\n2\r\n00:00:02,500 --> 00:00:04,000\r\nWorld\r\n"
+        let cues = NativeSubtitleParser.parse(srt)
+        XCTAssertEqual(cues.count, 2)
+        XCTAssertEqual(NativeSubtitleParser.caption(at: 2.75, cues: cues), "Hello\nWorld")
+        XCTAssertEqual(NativeSubtitleParser.caption(at: 4, cues: cues), "")
+        let vtt = "WEBVTT\n\n00:01.000 --> 00:02.000 align:start\nText\n"
+        XCTAssertEqual(NativeSubtitleParser.parse(vtt).first?.text, "Text")
+    }
+    func testSubtitleRejectsInvalidTime() {
+        XCTAssertNil(NativeSubtitleParser.timestamp("00:99.000"))
+        XCTAssertNil(NativeSubtitleParser.timestamp("00:nan"))
+        XCTAssertTrue(NativeSubtitleParser.parse("00:02.000 --> 00:01.000\nBackwards").isEmpty)
+    }
+    func testStreamRequiringHeadersIsNotAdvertisedAsPlayable() throws {
+        let data = Data(#"{"url":"https://example.test/test.mp4","behaviorHints":{"proxyHeaders":{"request":{"Authorization":"test"}}}}"#.utf8)
+        XCTAssertNil(try JSONDecoder().decode(NativeStream.self, from: data).playableURL)
+    }
     func testWatchProgressClampsAndMarksComplete() {
         let media = NativeMedia(mediaID: "demo", type: "movie", name: "Demo", poster: nil, description: nil)
         let entry = NativeWatchEntry(media: media, videoID: "demo", subtitle: nil, position: 105, duration: 100, updated: Date())

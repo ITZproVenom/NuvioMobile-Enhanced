@@ -26,6 +26,29 @@ struct NativeStream: Codable {
     var name: String?
     var title: String?
     var url: String?
+    var description: String?
+    var subtitles: [NativeExternalSubtitle]?
+    var infoHash: String?
+    var externalUrl: String?
+    var behaviorHints: NativeStreamHints?
+    var provider: String? = nil
+    var playableURL: URL? {
+        guard let url, let parsed = URL(string: url), parsed.scheme?.lowercased() == "https", parsed.host != nil else { return nil }
+        // Do not silently play a stream which explicitly requires an unsupported header proxy.
+        guard behaviorHints?.proxyHeaders?.request?.isEmpty != false else { return nil }
+        return parsed
+    }
+}
+struct NativeStreamHints: Codable {
+    struct ProxyHeaders: Codable { var request: [String: String]? }
+    var proxyHeaders: ProxyHeaders?
+    var notWebReady: Bool?
+}
+struct NativeExternalSubtitle: Codable, Hashable, Identifiable {
+    var id: String
+    var url: String
+    var lang: String?
+    var label: String { lang.flatMap { Locale.current.localizedString(forLanguageCode: $0) } ?? lang ?? "External subtitle" }
 }
 struct NativeCatalog: Codable, Hashable {
     struct Extra: Codable, Hashable { var name: String; var isRequired: Bool? }
@@ -52,6 +75,7 @@ private struct Manifest: Decodable {
 private struct CatalogResponse: Decodable { var metas: [NativeMedia] }
 private struct MetaResponse: Decodable { var meta: NativeMeta }
 private struct StreamResponse: Decodable { var streams: [NativeStream] }
+private struct SubtitleResponse: Decodable { var subtitles: [NativeExternalSubtitle] }
 
 private enum NativeSourceError: LocalizedError {
     case invalidURL, invalidResponse
@@ -119,7 +143,7 @@ final class NativeLibrary: ObservableObject {
         if let data = try? JSONEncoder().encode(saved) { UserDefaults.standard.set(data, forKey: NativeProfileStorage.key("native.saved", id: profileID)) }
     }
 
-    nonisolated static func endpoint(_ addon: NativeAddon, resource: String, type: String, id: String, search: String? = nil) -> URL? {
+    nonisolated static func endpoint(_ addon: NativeAddon, resource: String, type: String, id: String, search: String? = nil, skip: Int? = nil) -> URL? {
         guard let manifest = URL(string: addon.url), var components = URLComponents(url: manifest, resolvingAgainstBaseURL: false) else { return nil }
         let path = components.percentEncodedPath
         guard path.hasSuffix("/manifest.json") else { return nil }
@@ -128,10 +152,13 @@ final class NativeLibrary: ObservableObject {
         guard let encodedType = type.addingPercentEncoding(withAllowedCharacters: allowed),
               let encodedID = id.addingPercentEncoding(withAllowedCharacters: allowed) else { return nil }
         var tail = resource + "/" + encodedType + "/" + encodedID
+        var extras: [String] = []
         if let search {
             guard let encoded = search.addingPercentEncoding(withAllowedCharacters: allowed) else { return nil }
-            tail += "/search=" + encoded
+            extras.append("search=" + encoded)
         }
+        if let skip, skip > 0 { extras.append("skip=" + String(skip)) }
+        if !extras.isEmpty { tail += "/" + extras.joined(separator: "&") }
         components.percentEncodedPath = base + tail + ".json"
         components.fragment = nil
         return components.url
@@ -179,11 +206,30 @@ final class NativeLibrary: ObservableObject {
             guard !Task.isCancelled else { return [] }
             guard let url = Self.endpoint(addon, resource: "stream", type: type, id: id),
                   let response = try? await fetch(url, as: StreamResponse.self) else { continue }
-            result += response.streams.filter {
-                guard let url = $0.url else { return false }
-                return seen.insert(url).inserted
+            result += response.streams.compactMap { stream in
+                let identity = stream.url ?? stream.infoHash ?? stream.externalUrl
+                guard let identity, seen.insert(identity).inserted else { return nil }
+                var entry = stream
+                entry.provider = addon.name
+                return entry
             }
         }
         return result
+    }
+
+    func subtitles(type: String, id: String) async -> [NativeExternalSubtitle] {
+        let owner = profileID
+        var output: [NativeExternalSubtitle] = []
+        var seen = Set<String>()
+        for addon in addons {
+            guard owner == profileID, !Task.isCancelled else { return [] }
+            guard let url = Self.endpoint(addon, resource: "subtitles", type: type, id: id),
+                  let response = try? await fetch(url, as: SubtitleResponse.self) else { continue }
+            output += response.subtitles.filter { sub in
+                guard let url = URL(string: sub.url), url.scheme?.lowercased() == "https", url.host != nil else { return false }
+                return seen.insert(sub.url).inserted
+            }
+        }
+        return owner == profileID && !Task.isCancelled ? output : []
     }
 }

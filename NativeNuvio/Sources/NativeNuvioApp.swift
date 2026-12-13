@@ -221,6 +221,8 @@ struct DetailScreen: View {
     @EnvironmentObject private var downloads: NativeDownloads
     @State private var metadata: NativeMeta?
     @State private var streams: [NativeStream] = []
+    @State private var externalSubtitles: [NativeExternalSubtitle] = []
+    @State private var streamFilter = ""
     @State private var videoID: String?
     @State private var videoTitle: String?
     @State private var selected: NativePlayback?
@@ -248,22 +250,39 @@ struct DetailScreen: View {
             }
             Section("Streams") {
                 if loading { ProgressView() }
-                ForEach(Array(streams.enumerated()), id: \.offset) { _, stream in
-                    if let raw = stream.url, let url = URL(string: raw), url.scheme?.lowercased() == "https" {
+                if !streams.isEmpty {
+                    TextField("Filter sources", text: $streamFilter)
+                        .textInputAutocapitalization(.never)
+                }
+                ForEach(Array(streams.enumerated()).filter { pair in
+                    streamFilter.isEmpty || [pair.element.title, pair.element.name, pair.element.description, pair.element.provider]
+                        .compactMap { $0 }.joined(separator: " ").localizedCaseInsensitiveContains(streamFilter)
+                }, id: \.offset) { _, stream in
+                    if let url = stream.playableURL {
                         VStack(alignment: .leading, spacing: 8) {
                             Button(stream.title ?? stream.name ?? "Play video") {
-                                selected = NativePlayback(url: url, title: item.name, subtitle: videoTitle, media: item, videoID: videoID ?? item.mediaID)
+                                let subs = (stream.subtitles ?? []) + externalSubtitles
+                                var seen = Set<String>()
+                                selected = NativePlayback(url: url, title: item.name, subtitle: videoTitle, media: item, videoID: videoID ?? item.mediaID, externalSubtitles: subs.filter { seen.insert($0.url).inserted })
                             }
+                            if let provider = stream.provider { Text(provider).font(.caption).foregroundStyle(.secondary) }
+                            if let description = stream.description { Text(description).font(.caption).foregroundStyle(.secondary) }
                             if NativeDownloads.supports(url) {
                                 Button("Download", systemImage: "arrow.down.circle") {
                                     downloads.enqueue(url: url, media: item, videoID: videoID ?? item.mediaID, subtitle: videoTitle)
                                 }.buttonStyle(.borderless).font(.caption)
                             }
                         }
+                    } else {
+                        VStack(alignment: .leading) {
+                            Text(stream.title ?? stream.name ?? "Unsupported source")
+                            Text(stream.infoHash != nil ? "Torrent transport not migrated" : "This stream requires an unsupported transport or headers.")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
                     }
                 }
-                if !loading && streams.allSatisfy({ $0.url.flatMap(URL.init(string:))?.scheme?.lowercased() != "https" }) {
-                    Text("No compatible HTTPS video streams.").foregroundStyle(.secondary)
+                if !loading && streams.isEmpty {
+                    Text("No streams returned by the installed add-ons.").foregroundStyle(.secondary)
                 }
             }
         }
@@ -280,9 +299,12 @@ struct DetailScreen: View {
             guard let videoID else { return }
             loading = true
             streams = []
-            let found = await library.streams(type: item.type, id: videoID)
+            externalSubtitles = []
+            async let found = library.streams(type: item.type, id: videoID)
+            async let subtitles = library.subtitles(type: item.type, id: videoID)
+            let result = await (found, subtitles)
             guard !Task.isCancelled else { return }
-            streams = found; loading = false
+            streams = result.0; externalSubtitles = result.1; loading = false
         }
         .fullScreenCover(item: $selected) { playback in NativePlayerScreen(playback: playback) }
     }
