@@ -2,6 +2,7 @@ import Foundation
 import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
+import Security
 
 struct NativeDownload: Codable, Identifiable {
     var id: UUID
@@ -14,9 +15,40 @@ struct NativeDownload: Codable, Identifiable {
     var expectedBytes: Int64? = nil
     var profileID: String? = nil
     var ownerID: String { profileID ?? NativeProfileStorage.defaultID }
+    var isActiveTransfer: Bool { ["Downloading", "Paused"].contains(status) }
+    var canRestart: Bool { ["Failed", "Interrupted", "File missing"].contains(status) }
     var fraction: Double? {
         guard let expectedBytes, expectedBytes > 0 else { return nil }
         return min(1, max(0, Double(bytes) / Double(expectedBytes)))
+    }
+}
+
+// Source URLs may include signed access tokens. Never put them in the visible
+// download index, analytics, or logs. Each record owns a device-only Keychain item.
+enum NativeDownloadSourceVault {
+    private static func query(_ id: UUID) -> [String: Any] {
+        [kSecClass as String: kSecClassGenericPassword,
+         kSecAttrService as String: "com.nuvio.native.download.source.v1",
+         kSecAttrAccount as String: id.uuidString]
+    }
+    static func save(_ url: URL, id: UUID) throws {
+        var item = query(id)
+        item[kSecValueData as String] = Data(url.absoluteString.utf8)
+        item[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        let result = SecItemAdd(item as CFDictionary, nil)
+        guard result == errSecSuccess else { throw NSError(domain: NSOSStatusErrorDomain, code: Int(result)) }
+    }
+    static func read(_ id: UUID) -> URL? {
+        var item = query(id)
+        item[kSecReturnData as String] = true
+        item[kSecMatchLimit as String] = kSecMatchLimitOne
+        var result: CFTypeRef?
+        guard SecItemCopyMatching(item as CFDictionary, &result) == errSecSuccess,
+              let data = result as? Data, let text = String(data: data, encoding: .utf8) else { return nil }
+        return URL(string: text)
+    }
+    static func remove(_ id: UUID) {
+        SecItemDelete(query(id) as CFDictionary)
     }
 }
 
@@ -105,6 +137,12 @@ final class NativeDownloads: ObservableObject {
     static let sessionID = "com.nuvio.media.native.downloads.v1"
     @Published private(set) var items: [NativeDownload] = []
     @Published private(set) var activeProfileID = NativeProfileStorage.activeID
+    @Published private(set) var commandError: String?
+    @Published private(set) var pendingCommands: Set<UUID> = []
+    var visibleBytes: Int64 {
+        visibleItems.filter { $0.status == "Ready" }.reduce(0) { $0 + max(0, $1.bytes) }
+    }
+    func clearCommandError() { commandError = nil }
     var visibleItems: [NativeDownload] { items.filter { $0.ownerID == activeProfileID } }
     func activateProfile(_ id: String) { activeProfileID = id }
     private let key = "native.downloads.v1"
@@ -163,7 +201,7 @@ final class NativeDownloads: ObservableObject {
         let tasks = await allTasks()
         let live = Set(tasks.compactMap { $0.taskDescription.flatMap { UUID(uuidString: $0) } })
         let fm = FileManager.default
-        for index in items.indices where items[index].status == "Downloading" && !live.contains(items[index].id) {
+        for index in items.indices where items[index].isActiveTransfer && !live.contains(items[index].id) {
             // The process can die after moving a file but before persisting the callback.
             let id = items[index].id.uuidString
             let file = ["mp4", "m4v", "mov"].map { id + "." + $0 }.first { name in
@@ -173,12 +211,16 @@ final class NativeDownloads: ObservableObject {
             if let file, let path = NativeDownloadDisk.file(file) {
                 items[index].filename = file
                 items[index].bytes = Int64((try? path.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
+                items[index].expectedBytes = items[index].bytes
                 items[index].status = "Ready"
+                NativeDownloadSourceVault.remove(items[index].id)
             } else { items[index].status = "Interrupted" }
         }
         for task in tasks {
             guard let id = task.taskDescription.flatMap({ UUID(uuidString: $0) }),
-                  items.contains(where: { $0.id == id && $0.status == "Downloading" }) else { task.cancel(); continue }
+                  let item = items.first(where: { $0.id == id && $0.isActiveTransfer }) else { task.cancel(); continue }
+            if item.status == "Paused" && task.state == .running { task.suspend() }
+            if item.status == "Downloading" && task.state == .suspended { task.resume() }
         }
         persist()
     }
@@ -188,13 +230,66 @@ final class NativeDownloads: ObservableObject {
     }
 
     func enqueue(url: URL, media: NativeMedia, videoID: String, subtitle: String?) {
-        guard Self.supports(url), !items.contains(where: { $0.ownerID == activeProfileID && $0.media.id == media.id && $0.videoID == videoID && ["Ready", "Downloading"].contains($0.status) }) else { return }
+        commandError = nil
+        guard Self.supports(url), !items.contains(where: { $0.ownerID == activeProfileID && $0.media.id == media.id && $0.videoID == videoID && ($0.status == "Ready" || $0.isActiveTransfer) }) else { return }
+        beginTransfer(url: url, media: media, videoID: videoID, subtitle: subtitle, owner: activeProfileID)
+    }
+
+    @discardableResult
+    private func beginTransfer(url: URL, media: NativeMedia, videoID: String, subtitle: String?, owner: String) -> Bool {
         let id = UUID()
+        do { try NativeDownloadSourceVault.save(url, id: id) }
+        catch {
+            commandError = "Could not securely save the download source."
+            return false
+        }
         let task = session.downloadTask(with: url)
         task.taskDescription = id.uuidString
-        items.insert(NativeDownload(id: id, media: media, videoID: videoID, subtitle: subtitle, status: "Downloading", profileID: activeProfileID), at: 0)
+        items.insert(NativeDownload(id: id, media: media, videoID: videoID, subtitle: subtitle, status: "Downloading", profileID: owner), at: 0)
         persist()
         task.resume()
+        return true
+    }
+
+    func togglePause(_ id: UUID) async {
+        guard !pendingCommands.contains(id),
+              let initial = items.first(where: { $0.id == id && $0.ownerID == activeProfileID && $0.isActiveTransfer }) else { return }
+        commandError = nil
+        pendingCommands.insert(id)
+        defer { pendingCommands.remove(id) }
+        let task = await allTasks().first { $0.taskDescription == id.uuidString }
+        guard let index = items.firstIndex(where: { $0.id == id && $0.ownerID == activeProfileID && $0.status == initial.status }) else { return }
+        guard let task, task.state == .running || task.state == .suspended else {
+            items[index].status = "Interrupted"
+            persist()
+            return
+        }
+        if initial.status == "Paused" {
+            items[index].status = "Downloading"
+            persist()
+            if task.state == .suspended { task.resume() }
+        } else {
+            items[index].status = "Paused"
+            persist()
+            if task.state == .running { task.suspend() }
+        }
+    }
+
+    func restart(_ id: UUID) {
+        guard let item = items.first(where: { $0.id == id && $0.ownerID == activeProfileID && $0.canRestart }) else { return }
+        commandError = nil
+        guard let url = NativeDownloadSourceVault.read(id), Self.supports(url) else {
+            commandError = "The original source is unavailable. Choose the stream again."
+            return
+        }
+        guard !items.contains(where: { $0.id != id && $0.ownerID == item.ownerID && $0.media.id == item.media.id && $0.videoID == item.videoID && ($0.status == "Ready" || $0.isActiveTransfer) }) else {
+            commandError = "This title already has an active or completed download."
+            return
+        }
+        // A new record ID prevents late callbacks from the old task altering the new attempt.
+        if beginTransfer(url: url, media: item.media, videoID: item.videoID, subtitle: item.subtitle, owner: item.ownerID) {
+            removeItems([id])
+        }
     }
 
     private func handle(_ event: DownloadEvent) {
@@ -213,9 +308,10 @@ final class NativeDownloads: ObservableObject {
             items[index].bytes = bytes
             items[index].expectedBytes = bytes
             items[index].status = "Ready"
+            NativeDownloadSourceVault.remove(id)
             persist()
         case .failed(let id):
-            guard let index = items.firstIndex(where: { $0.id == id && $0.status == "Downloading" }) else { return }
+            guard let index = items.firstIndex(where: { $0.id == id && $0.isActiveTransfer }) else { return }
             items[index].status = "Failed"
             persist()
         case .deliveredEvents:
@@ -279,6 +375,7 @@ final class NativeDownloads: ObservableObject {
 
     private func removeItems(_ ids: Set<UUID>) {
         for item in items where ids.contains(item.id) {
+            NativeDownloadSourceVault.remove(item.id)
             if let file = item.filename, let url = NativeDownloadDisk.file(file) { try? FileManager.default.removeItem(at: url) }
         }
         items.removeAll { ids.contains($0.id) }
@@ -313,15 +410,25 @@ struct NativeDownloadsScreen: View {
     var body: some View {
         List {
             if importBusy { ProgressView("Importing video…") }
+            if let error = downloads.commandError {
+                HStack {
+                    Text(error).font(.caption).foregroundStyle(.red)
+                    Spacer()
+                    Button("Dismiss") { downloads.clearCommandError() }.buttonStyle(.borderless)
+                }
+            }
+            if !downloads.visibleItems.isEmpty {
+                LabeledContent("Offline storage", value: ByteCountFormatter.string(fromByteCount: downloads.visibleBytes, countStyle: .file))
+            }
             if let importError { Text(importError).font(.caption).foregroundStyle(.red) }
             if downloads.visibleItems.isEmpty { ContentUnavailableView("No offline videos", systemImage: "arrow.down.circle", description: Text("Download a compatible stream or import a video from Files.")) }
             ForEach(downloads.visibleItems) { item in
                 VStack(alignment: .leading, spacing: 8) {
                     Text(item.media.name).font(.headline)
                     if let subtitle = item.subtitle { Text(subtitle).font(.caption) }
-                    if item.status == "Downloading" {
+                    if item.isActiveTransfer {
                         if let fraction = item.fraction { ProgressView(value: fraction) }
-                        else { ProgressView() }
+                        else if item.status == "Downloading" { ProgressView() }
                     }
                     Text(item.status + (item.bytes > 0 ? " · " + ByteCountFormatter.string(fromByteCount: item.bytes, countStyle: .file) : ""))
                         .font(.caption).foregroundStyle(.secondary)
@@ -330,8 +437,15 @@ struct NativeDownloadsScreen: View {
                             Button("Play offline") { selected = NativePlayback(url: url, title: item.media.name, subtitle: item.subtitle, media: item.media, videoID: item.videoID) }
                                 .buttonStyle(.borderless)
                         }
+                        if item.isActiveTransfer {
+                            Button(item.status == "Paused" ? "Resume" : "Pause") {
+                                Task { await downloads.togglePause(item.id) }
+                            }.buttonStyle(.borderless).disabled(downloads.pendingCommands.contains(item.id))
+                        } else if item.canRestart {
+                            Button("Retry") { downloads.restart(item.id) }.buttonStyle(.borderless)
+                        }
                         Spacer()
-                        Button(item.status == "Downloading" ? "Cancel" : "Remove", role: .destructive) { downloads.remove(item) }
+                        Button(item.isActiveTransfer ? "Cancel" : "Remove", role: .destructive) { downloads.remove(item) }
                             .buttonStyle(.borderless)
                     }
                 }

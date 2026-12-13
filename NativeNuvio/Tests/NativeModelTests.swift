@@ -101,6 +101,17 @@ final class NativeModelTests: XCTestCase {
         XCTAssertEqual(pair.1?.title, "Next")
         XCTAssertThrowsError(try NativeXMLTV.parse(Data("<!DOCTYPE tv><tv/>".utf8), channelIDs: ["demo"], now: now))
     }
+    func testDownloadTransferStates() {
+        let media = NativeMedia(mediaID: "demo", type: "movie", name: "Demo", poster: nil, description: nil)
+        var item = NativeDownload(id: UUID(), media: media, videoID: "demo", status: "Paused")
+        XCTAssertTrue(item.isActiveTransfer)
+        XCTAssertFalse(item.canRestart)
+        item.status = "Interrupted"
+        XCTAssertFalse(item.isActiveTransfer)
+        XCTAssertTrue(item.canRestart)
+        item.status = "Ready"
+        XCTAssertFalse(item.canRestart)
+    }
     func testWatchProgressClampsAndMarksComplete() {
         let media = NativeMedia(mediaID: "demo", type: "movie", name: "Demo", poster: nil, description: nil)
         let entry = NativeWatchEntry(media: media, videoID: "demo", subtitle: nil, position: 105, duration: 100, updated: Date())
