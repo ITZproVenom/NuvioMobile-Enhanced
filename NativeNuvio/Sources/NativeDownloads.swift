@@ -1,5 +1,6 @@
 import Foundation
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct NativeDownload: Codable, Identifiable {
     var id: UUID
@@ -66,6 +67,35 @@ final class NativeDownloads: ObservableObject {
             }
         }
     }
+    func importVideo(_ source: URL) async throws {
+        let ext = source.pathExtension.lowercased()
+        guard ["mp4", "m4v", "mov"].contains(ext) else { throw URLError(.unsupportedURL) }
+        let id = UUID()
+        let name = id.uuidString + "." + ext
+        let destination = directory.appendingPathComponent(name)
+        let folder = directory
+        let title = source.deletingPathExtension().lastPathComponent
+        // Copy while the Files security scope is active, off the UI thread.
+        let size = try await Task.detached(priority: .userInitiated) {
+            let access = source.startAccessingSecurityScopedResource()
+            defer { if access { source.stopAccessingSecurityScopedResource() } }
+            let fm = FileManager.default
+            let values = try source.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
+            guard values.isRegularFile == true else { throw URLError(.cannotOpenFile) }
+            try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+            do {
+                try fm.copyItem(at: source, to: destination)
+                return Int64((try destination.resourceValues(forKeys: [.fileSizeKey])).fileSize ?? 0)
+            } catch {
+                try? fm.removeItem(at: destination)
+                throw error
+            }
+        }.value
+        let media = NativeMedia(mediaID: id.uuidString, type: "movie", name: title, poster: nil, description: nil)
+        items.insert(NativeDownload(id: id, media: media, videoID: id.uuidString, filename: name, bytes: size, status: "Ready"), at: 0)
+        persist()
+    }
+
     func remove(_ item: NativeDownload) {
         tasks[item.id]?.cancel()
         if let url = localURL(item) { try? FileManager.default.removeItem(at: url) }
@@ -79,9 +109,14 @@ final class NativeDownloads: ObservableObject {
 struct NativeDownloadsScreen: View {
     @EnvironmentObject private var downloads: NativeDownloads
     @State private var selected: NativePlayback?
+    @State private var importing = false
+    @State private var importBusy = false
+    @State private var importError: String?
     var body: some View {
         List {
-            if downloads.items.isEmpty { ContentUnavailableView("No downloads", systemImage: "arrow.down.circle") }
+            if importBusy { ProgressView("Importing video…") }
+            if let importError { Text(importError).font(.caption).foregroundStyle(.red) }
+            if downloads.items.isEmpty { ContentUnavailableView("No offline videos", systemImage: "arrow.down.circle", description: Text("Download a compatible stream or import a video from Files.")) }
             ForEach(downloads.items) { item in
                 VStack(alignment: .leading, spacing: 8) {
                     Text(item.media.name).font(.headline)
@@ -101,6 +136,23 @@ struct NativeDownloadsScreen: View {
                 }
             }
         }.navigationTitle("Downloads")
+        .toolbar {
+            Button("Import video", systemImage: "folder") { importing = true }.disabled(importBusy)
+        }
+        .fileImporter(isPresented: $importing, allowedContentTypes: [.movie], allowsMultipleSelection: false) { result in
+            switch result {
+            case .success(let urls):
+                guard let url = urls.first else { return }
+                importBusy = true
+                importError = nil
+                Task {
+                    defer { importBusy = false }
+                    do { try await downloads.importVideo(url) }
+                    catch { importError = "Import failed. Use an accessible MP4, M4V or MOV file." }
+                }
+            case .failure: importError = "Could not open the selected file."
+            }
+        }
         .fullScreenCover(item: $selected) { NativePlayerScreen(playback: $0) }
     }
 }

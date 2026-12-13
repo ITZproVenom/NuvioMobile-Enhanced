@@ -17,3 +17,5 @@ Stage 2: native continue-watching and local progress, resume, playback speed/see
 Stage 3: local profiles isolate add-ons, saved items and watch history. Default profile retains previous keys. Downloads and live TV remain device-shared; profile switching disables RPC. Embedded AVPlayer audio and subtitle track selection added; external subtitles and non-AVPlayer codecs are still pending. Native unit-test target and CI test step added; test execution pending.
 
 Stage 4: stream provider labels, source filtering, explicit unsupported transports, add-on subtitle discovery, bounded HTTPS external subtitle download and native SRT/WebVTT rendering. Embedded tracks remain supported. Headers requiring a proxy, torrent and advanced subtitle formats are not yet supported. Added parser and stream compatibility tests; CI/device validation pending.
+
+Stage 5: native Files video import, manual watched/unwatched state, profile guard on progress writes, and a migration ledger. CI uses macos-latest (the runner family used by STRATA) instead of the previous queued xcode-27 label. Actual runner availability and compile results remain unverified.

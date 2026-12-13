@@ -42,6 +42,7 @@ final class NativePlayer: ObservableObject {
     private var subtitleGroup: AVMediaSelectionGroup?
     private var tracksTask: Task<Void, Never>?
     private var tracksRequested = false
+    private let ownerProfileID = NativeProfileStorage.activeID
     private var restored = false
     private var lastSave: Date = .distantPast
 
@@ -206,7 +207,7 @@ final class NativePlayer: ObservableObject {
     }
 
     private func saveProgress() {
-        guard !NativeRPC.shared.privateViewing, !playback.isLive,
+        guard ownerProfileID == NativeProfileStorage.activeID, !NativeRPC.shared.privateViewing, !playback.isLive,
               let media = playback.media, let videoID = playback.videoID else { return }
         let position = player.currentTime().seconds
         let duration = player.currentItem?.duration.seconds ?? 0

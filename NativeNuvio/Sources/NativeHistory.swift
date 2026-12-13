@@ -36,6 +36,18 @@ final class NativeHistory: ObservableObject {
         if entries.count > 500 { entries = Array(entries.prefix(500)) }
         persist()
     }
+    func isWatched(media: NativeMedia, videoID: String) -> Bool {
+        entry(media: media, videoID: videoID)?.completed == true
+    }
+    func setWatched(_ watched: Bool, media: NativeMedia, videoID: String, subtitle: String?) {
+        if watched {
+            let duration = entry(media: media, videoID: videoID)?.duration ?? 1
+            record(media: media, videoID: videoID, subtitle: subtitle, position: duration, duration: duration)
+        } else {
+            entries.removeAll { $0.media.id == media.id && $0.videoID == videoID }
+            persist()
+        }
+    }
     func remove(at offsets: IndexSet) { entries.remove(atOffsets: offsets); persist() }
     func clear() { entries.removeAll(); persist() }
     private func persist() {

@@ -232,6 +232,12 @@ struct DetailScreen: View {
             Section {
                 Text(metadata?.description ?? item.description ?? "No description available.")
                 Button(library.saved.contains(where: { $0.id == item.id }) ? "Remove from library" : "Save to library") { library.toggleSaved(item) }
+                if item.type == "movie" {
+                    let watched = history.isWatched(media: item, videoID: item.mediaID)
+                    Button(watched ? "Mark unwatched" : "Mark watched", systemImage: watched ? "circle" : "checkmark.circle") {
+                        history.setWatched(!watched, media: item, videoID: item.mediaID, subtitle: nil)
+                    }.disabled(NativeRPC.shared.privateViewing)
+                }
             }
             if let videos = metadata?.videos, !videos.isEmpty {
                 Section("Episodes") {
@@ -242,8 +248,15 @@ struct DetailScreen: View {
                         } label: {
                             HStack {
                                 Text(video.title ?? video.name ?? video.id)
+                                if history.isWatched(media: item, videoID: video.id) { Image(systemName: "checkmark.circle.fill").foregroundStyle(.green) }
                                 if videoID == video.id { Spacer(); Image(systemName: "checkmark") }
                             }
+                        }
+                        .contextMenu {
+                            let watched = history.isWatched(media: item, videoID: video.id)
+                            Button(watched ? "Mark unwatched" : "Mark watched", systemImage: watched ? "circle" : "checkmark.circle") {
+                                history.setWatched(!watched, media: item, videoID: video.id, subtitle: video.title ?? video.name)
+                            }.disabled(NativeRPC.shared.privateViewing)
                         }
                     }
                 }

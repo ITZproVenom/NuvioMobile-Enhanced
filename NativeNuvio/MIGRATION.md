@@ -1,0 +1,20 @@
+# Native migration ledger
+
+This is a staged, separate iOS target, not the existing Nuvio binary.
+No Kotlin/Compose framework or bridge may enter the new target.
+
+| Area | Implemented in source | Remaining / verification |
+| --- | --- | --- |
+| Native UI | Home, search, details, library, settings, live TV | original UI parity, accessibility and iPad checks |
+| Add-ons | HTTPS manifest, catalog, metadata, streams, search, external subtitles | complete resource negotiation, pagination, configuration and sync |
+| Playback | AVPlayer, resume, seek, speed, embedded tracks, SRT/VTT overlay | MPV format parity, custom headers, ASS, advanced rendering, casting |
+| Library | saved items, local profiles, history, watched/unwatched | collections, cross-device account and watch tracking |
+| Offline | direct file downloads, cancel, delete, Files video import | background/resumable queue, HLS, batch, profile isolation |
+| Live TV | HTTPS M3U playlist, search | EPG, groups, provider authentication, catch-up |
+| RPC | original STRATA-pinned Swift gateway, Keychain, test and playback presence | real device/account validation, server-side visibility |
+| Media sources | standard HTTPS direct streams | torrent, Usenet, authenticated cloud and debrid providers, plugins |
+| Testing | model/parser tests and IPA packaging workflow | Xcode compile, simulator tests, device testing |
+
+Do not report feature parity or publish a stable replacement until the remaining areas
+have real implementations and verified tests. The original repository's legacy files
+are retained for reference only and excluded from the Swift target.
