@@ -25,10 +25,11 @@ final class NativeProfiles: ObservableObject {
     private init() {
         let saved = UserDefaults.standard.data(forKey: "native.profiles.v1")
             .flatMap { try? JSONDecoder().decode([NativeProfile].self, from: $0) } ?? []
-        profiles = saved.contains(where: { $0.id == NativeProfileStorage.defaultID })
+        let initialProfiles = saved.contains(where: { $0.id == NativeProfileStorage.defaultID })
             ? saved : [NativeProfile(id: NativeProfileStorage.defaultID, name: "Default")] + saved
         let requested = NativeProfileStorage.activeID
-        activeID = profiles.contains(where: { $0.id == requested }) ? requested : NativeProfileStorage.defaultID
+        profiles = initialProfiles
+        activeID = initialProfiles.contains(where: { $0.id == requested }) ? requested : NativeProfileStorage.defaultID
         persist()
     }
     func create(_ raw: String) {
