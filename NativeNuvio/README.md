@@ -13,3 +13,5 @@ Build: run xcodegen generate inside NativeNuvio, then build the NativeNuvio sche
 Upstream attribution: https://github.com/maanya145/BitChord-iOS and Kizzy (yzziK). See repository GPL-3.0 LICENSE.
 
 Stage 2: native continue-watching and local progress, resume, playback speed/seek, offline direct-file downloads with cancellation and local playback, and authorized HTTPS M3U live TV. Downloads are foreground only; HLS offline, torrent/usenet, EPG, and cloud sync are not implemented. No credentials are needed for these local features. Still awaiting compilation/device validation.
+
+Stage 3: local profiles isolate add-ons, saved items and watch history. Default profile retains previous keys. Downloads and live TV remain device-shared; profile switching disables RPC. Embedded AVPlayer audio and subtitle track selection added; external subtitles and non-AVPlayer codecs are still pending. Native unit-test target and CI test step added; test execution pending.

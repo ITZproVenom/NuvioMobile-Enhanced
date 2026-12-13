@@ -68,13 +68,16 @@ final class NativeLibrary: ObservableObject {
     @Published private(set) var addons: [NativeAddon] = []
     @Published private(set) var saved: [NativeMedia] = []
 
-    init() {
-        if let data = UserDefaults.standard.data(forKey: "native.addons") {
-            addons = (try? JSONDecoder().decode([NativeAddon].self, from: data)) ?? []
-        }
-        if let data = UserDefaults.standard.data(forKey: "native.saved") {
-            saved = (try? JSONDecoder().decode([NativeMedia].self, from: data)) ?? []
-        }
+    private var profileID = NativeProfileStorage.activeID
+    init() { activateProfile(profileID) }
+
+    func activateProfile(_ id: String) {
+        profileID = id
+        let defaults = UserDefaults.standard
+        addons = defaults.data(forKey: NativeProfileStorage.key("native.addons", id: id))
+            .flatMap { try? JSONDecoder().decode([NativeAddon].self, from: $0) } ?? []
+        saved = defaults.data(forKey: NativeProfileStorage.key("native.saved", id: id))
+            .flatMap { try? JSONDecoder().decode([NativeMedia].self, from: $0) } ?? []
     }
 
     private func fetch<T: Decodable>(_ url: URL, as type: T.Type) async throws -> T {
@@ -92,7 +95,9 @@ final class NativeLibrary: ObservableObject {
         if raw.lowercased().hasPrefix("stremio://") { raw = "https://" + raw.dropFirst("stremio://".count) }
         guard let url = URL(string: raw), url.scheme?.lowercased() == "https",
               url.host != nil, url.lastPathComponent == "manifest.json" else { throw NativeSourceError.invalidURL }
+        let owner = profileID
         let manifest = try await fetch(url, as: Manifest.self)
+        guard owner == profileID, !Task.isCancelled else { throw CancellationError() }
         let addon = NativeAddon(url: url.absoluteString, name: manifest.name, catalogs: manifest.catalogs ?? [])
         addons.removeAll { $0.id == addon.id }
         addons.append(addon)
@@ -102,7 +107,7 @@ final class NativeLibrary: ObservableObject {
         addons.remove(atOffsets: indices); persistAddons()
     }
     private func persistAddons() {
-        if let data = try? JSONEncoder().encode(addons) { UserDefaults.standard.set(data, forKey: "native.addons") }
+        if let data = try? JSONEncoder().encode(addons) { UserDefaults.standard.set(data, forKey: NativeProfileStorage.key("native.addons", id: profileID)) }
     }
     func toggleSaved(_ item: NativeMedia) {
         if saved.contains(where: { $0.id == item.id }) { saved.removeAll { $0.id == item.id } }
@@ -111,10 +116,10 @@ final class NativeLibrary: ObservableObject {
     }
     func removeSaved(at indices: IndexSet) { saved.remove(atOffsets: indices); persistSaved() }
     private func persistSaved() {
-        if let data = try? JSONEncoder().encode(saved) { UserDefaults.standard.set(data, forKey: "native.saved") }
+        if let data = try? JSONEncoder().encode(saved) { UserDefaults.standard.set(data, forKey: NativeProfileStorage.key("native.saved", id: profileID)) }
     }
 
-    private func endpoint(_ addon: NativeAddon, resource: String, type: String, id: String, search: String? = nil) -> URL? {
+    nonisolated static func endpoint(_ addon: NativeAddon, resource: String, type: String, id: String, search: String? = nil) -> URL? {
         guard let manifest = URL(string: addon.url), var components = URLComponents(url: manifest, resolvingAgainstBaseURL: false) else { return nil }
         let path = components.percentEncodedPath
         guard path.hasSuffix("/manifest.json") else { return nil }
@@ -137,7 +142,7 @@ final class NativeLibrary: ObservableObject {
         for addon in addons {
             for catalog in addon.catalogs where !(catalog.extra ?? []).contains(where: { $0.isRequired == true }) {
                 guard !Task.isCancelled else { return [] }
-                guard let url = endpoint(addon, resource: "catalog", type: catalog.type, id: catalog.id),
+                guard let url = Self.endpoint(addon, resource: "catalog", type: catalog.type, id: catalog.id),
                       let response = try? await fetch(url, as: CatalogResponse.self), !response.metas.isEmpty else { continue }
                 var seen = Set<String>()
                 rails.append(NativeRail(id: addon.id + ":" + catalog.type + ":" + catalog.id,
@@ -152,7 +157,7 @@ final class NativeLibrary: ObservableObject {
         for addon in addons {
             for catalog in addon.catalogs where (catalog.extra ?? []).contains(where: { $0.name == "search" }) {
                 guard !Task.isCancelled else { return [] }
-                guard let url = endpoint(addon, resource: "catalog", type: catalog.type, id: catalog.id, search: term),
+                guard let url = Self.endpoint(addon, resource: "catalog", type: catalog.type, id: catalog.id, search: term),
                       let response = try? await fetch(url, as: CatalogResponse.self) else { continue }
                 result += response.metas.filter { seen.insert($0.id).inserted }
             }
@@ -162,7 +167,7 @@ final class NativeLibrary: ObservableObject {
 
     func metadata(_ item: NativeMedia) async -> NativeMeta? {
         for addon in addons {
-            guard let url = endpoint(addon, resource: "meta", type: item.type, id: item.mediaID) else { continue }
+            guard let url = Self.endpoint(addon, resource: "meta", type: item.type, id: item.mediaID) else { continue }
             if let response = try? await fetch(url, as: MetaResponse.self) { return response.meta }
         }
         return nil
@@ -172,7 +177,7 @@ final class NativeLibrary: ObservableObject {
         var result: [NativeStream] = []; var seen = Set<String>()
         for addon in addons {
             guard !Task.isCancelled else { return [] }
-            guard let url = endpoint(addon, resource: "stream", type: type, id: id),
+            guard let url = Self.endpoint(addon, resource: "stream", type: type, id: id),
                   let response = try? await fetch(url, as: StreamResponse.self) else { continue }
             result += response.streams.filter {
                 guard let url = $0.url else { return false }

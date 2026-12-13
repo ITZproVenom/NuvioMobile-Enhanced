@@ -17,11 +17,13 @@ struct NativeWatchEntry: Codable, Identifiable {
 final class NativeHistory: ObservableObject {
     static let shared = NativeHistory()
     @Published private(set) var entries: [NativeWatchEntry] = []
-    private let key = "native.watchHistory.v1"
-    private init() {
-        if let data = UserDefaults.standard.data(forKey: key) {
-            entries = (try? JSONDecoder().decode([NativeWatchEntry].self, from: data)) ?? []
-        }
+    private var profileID = NativeProfileStorage.activeID
+    private var key: String { NativeProfileStorage.key("native.watchHistory.v1", id: profileID) }
+    private init() { activateProfile(profileID) }
+    func activateProfile(_ id: String) {
+        profileID = id
+        entries = UserDefaults.standard.data(forKey: key)
+            .flatMap { try? JSONDecoder().decode([NativeWatchEntry].self, from: $0) } ?? []
     }
     func entry(media: NativeMedia, videoID: String) -> NativeWatchEntry? {
         entries.first { $0.media.id == media.id && $0.videoID == videoID }

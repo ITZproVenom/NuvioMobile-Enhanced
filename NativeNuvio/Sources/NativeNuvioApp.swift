@@ -5,6 +5,7 @@ import AVKit
 struct NativeNuvioApp: App {
     @Environment(\.scenePhase) private var scenePhase
     @StateObject private var library = NativeLibrary()
+    @StateObject private var profiles = NativeProfiles.shared
     @StateObject private var history = NativeHistory.shared
     @StateObject private var downloads = NativeDownloads.shared
 
@@ -21,6 +22,16 @@ struct NativeNuvioApp: App {
                     .tabItem { Label("Live TV", systemImage: "tv") }
                 NavigationStack {
                     List {
+                        NavigationLink {
+                            NativeProfilesScreen(profiles: profiles) { profile in
+                                NativeRPC.shared.clear()
+                                NativeRPC.shared.setEnabled(false)
+                                library.activateProfile(profile)
+                                history.activateProfile(profile)
+                            }
+                        } label: {
+                            Label(profiles.activeName, systemImage: "person.crop.circle")
+                        }
                         NavigationLink { AddonScreen(library: library) } label: {
                             Label("Add-ons", systemImage: "puzzlepiece.extension")
                         }
@@ -41,6 +52,7 @@ struct NativeNuvioApp: App {
                     }.navigationTitle("Settings")
                 }.tabItem { Label("Settings", systemImage: "gear") }
             }
+            .id(profiles.activeID)
             .environmentObject(history)
             .environmentObject(downloads)
             .preferredColorScheme(.dark)
@@ -60,7 +72,7 @@ struct BrowseScreen: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 24) {
-                if !history.entries.isEmpty {
+                if history.entries.contains(where: { !$0.completed }) {
                     VStack(alignment: .leading, spacing: 10) {
                         Text("Continue Watching").font(.title2.bold()).padding(.horizontal)
                         ScrollView(.horizontal, showsIndicators: false) {
@@ -177,7 +189,7 @@ struct AddonScreen: View {
     var body: some View {
         Form {
             Section("Add a source") {
-                TextField("https://…/manifest.json", text: $input)
+                SecureField("https://…/manifest.json", text: $input)
                     .keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
                 Button(busy ? "Checking…" : "Add manifest") {
                     busy = true; error = nil
@@ -189,11 +201,11 @@ struct AddonScreen: View {
                 }.disabled(busy || input.isEmpty)
                 if let error { Text(error).foregroundStyle(.red) }
             }
-            Section("Installed") {
+            Section("Installed for this profile") {
                 ForEach(library.addons) { addon in
                     VStack(alignment: .leading) {
                         Text(addon.name)
-                        Text(addon.url).font(.caption).foregroundStyle(.secondary)
+                        Text(URL(string: addon.url)?.host ?? "Add-on").font(.caption).foregroundStyle(.secondary)
                     }
                 }.onDelete { library.removeAddons(at: $0) }
             }
@@ -260,13 +272,14 @@ struct DetailScreen: View {
             metadata = await library.metadata(item)
             if videoID == nil {
                 let chosen = metadata?.videos?.first(where: { $0.id == initialVideoID }) ?? metadata?.videos?.first
-                videoID = chosen?.id ?? item.mediaID
+                videoID = chosen?.id ?? initialVideoID ?? item.mediaID
                 videoTitle = chosen?.title ?? chosen?.name
             }
         }
         .task(id: videoID) {
             guard let videoID else { return }
             loading = true
+            streams = []
             let found = await library.streams(type: item.type, id: videoID)
             guard !Task.isCancelled else { return }
             streams = found; loading = false
