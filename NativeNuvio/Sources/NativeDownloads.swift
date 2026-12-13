@@ -12,6 +12,8 @@ struct NativeDownload: Codable, Identifiable {
     var bytes: Int64 = 0
     var status: String
     var expectedBytes: Int64? = nil
+    var profileID: String? = nil
+    var ownerID: String { profileID ?? NativeProfileStorage.defaultID }
     var fraction: Double? {
         guard let expectedBytes, expectedBytes > 0 else { return nil }
         return min(1, max(0, Double(bytes) / Double(expectedBytes)))
@@ -102,6 +104,9 @@ final class NativeDownloads: ObservableObject {
     static let shared = NativeDownloads()
     static let sessionID = "com.nuvio.media.native.downloads.v1"
     @Published private(set) var items: [NativeDownload] = []
+    @Published private(set) var activeProfileID = NativeProfileStorage.activeID
+    var visibleItems: [NativeDownload] { items.filter { $0.ownerID == activeProfileID } }
+    func activateProfile(_ id: String) { activeProfileID = id }
     private let key = "native.downloads.v1"
     private let delegate = NativeTransferDelegate()
     private var session: URLSession!
@@ -143,7 +148,8 @@ final class NativeDownloads: ObservableObject {
     }
 
     func localURL(_ item: NativeDownload) -> URL? {
-        guard let name = item.filename, item.status == "Ready", let url = NativeDownloadDisk.file(name) else { return nil }
+        guard item.ownerID == activeProfileID, items.contains(where: { $0.id == item.id }),
+              let name = item.filename, item.status == "Ready", let url = NativeDownloadDisk.file(name) else { return nil }
         return FileManager.default.fileExists(atPath: url.path) ? url : nil
     }
 
@@ -182,11 +188,11 @@ final class NativeDownloads: ObservableObject {
     }
 
     func enqueue(url: URL, media: NativeMedia, videoID: String, subtitle: String?) {
-        guard Self.supports(url), !items.contains(where: { $0.media.id == media.id && $0.videoID == videoID && ["Ready", "Downloading"].contains($0.status) }) else { return }
+        guard Self.supports(url), !items.contains(where: { $0.ownerID == activeProfileID && $0.media.id == media.id && $0.videoID == videoID && ["Ready", "Downloading"].contains($0.status) }) else { return }
         let id = UUID()
         let task = session.downloadTask(with: url)
         task.taskDescription = id.uuidString
-        items.insert(NativeDownload(id: id, media: media, videoID: videoID, subtitle: subtitle, status: "Downloading"), at: 0)
+        items.insert(NativeDownload(id: id, media: media, videoID: videoID, subtitle: subtitle, status: "Downloading", profileID: activeProfileID), at: 0)
         persist()
         task.resume()
     }
@@ -224,11 +230,12 @@ final class NativeDownloads: ObservableObject {
         let id = UUID()
         let (name, size) = try NativeDownloadDisk.move(temporary, id: id, ext: fileExtension)
         let media = NativeMedia(mediaID: id.uuidString, type: "movie", name: title, poster: nil, description: nil)
-        items.insert(NativeDownload(id: id, media: media, videoID: id.uuidString, filename: name, bytes: size, status: "Ready", expectedBytes: size), at: 0)
+        items.insert(NativeDownload(id: id, media: media, videoID: id.uuidString, filename: name, bytes: size, status: "Ready", expectedBytes: size, profileID: activeProfileID), at: 0)
         persist()
     }
 
     func importVideo(_ source: URL) async throws {
+        let owner = activeProfileID
         let ext = source.pathExtension.lowercased()
         guard ["mp4", "m4v", "mov"].contains(ext) else { throw URLError(.unsupportedURL) }
         let id = UUID()
@@ -251,17 +258,35 @@ final class NativeDownloads: ObservableObject {
                 throw error
             }
         }.value
+        guard owner == activeProfileID, !Task.isCancelled else {
+            try? FileManager.default.removeItem(at: destination)
+            throw CancellationError()
+        }
         let media = NativeMedia(mediaID: id.uuidString, type: "movie", name: title, poster: nil, description: nil)
-        items.insert(NativeDownload(id: id, media: media, videoID: id.uuidString, filename: name, bytes: size, status: "Ready"), at: 0)
+        items.insert(NativeDownload(id: id, media: media, videoID: id.uuidString, filename: name, bytes: size, status: "Ready", expectedBytes: size, profileID: owner), at: 0)
         persist()
     }
 
     func remove(_ item: NativeDownload) {
-        if let url = localURL(item) { try? FileManager.default.removeItem(at: url) }
-        items.removeAll { $0.id == item.id }
+        guard item.ownerID == activeProfileID else { return }
+        removeItems([item.id])
+    }
+
+    func removeProfile(_ profile: String) {
+        guard profile != activeProfileID else { return }
+        removeItems(Set(items.filter { $0.ownerID == profile }.map(\.id)))
+    }
+
+    private func removeItems(_ ids: Set<UUID>) {
+        for item in items where ids.contains(item.id) {
+            if let file = item.filename, let url = NativeDownloadDisk.file(file) { try? FileManager.default.removeItem(at: url) }
+        }
+        items.removeAll { ids.contains($0.id) }
         persist()
         Task {
-            for task in await allTasks() where task.taskDescription == item.id.uuidString { task.cancel() }
+            for task in await allTasks() {
+                if let id = task.taskDescription.flatMap({ UUID(uuidString: $0) }), ids.contains(id) { task.cancel() }
+            }
         }
     }
 
@@ -289,8 +314,8 @@ struct NativeDownloadsScreen: View {
         List {
             if importBusy { ProgressView("Importing video…") }
             if let importError { Text(importError).font(.caption).foregroundStyle(.red) }
-            if downloads.items.isEmpty { ContentUnavailableView("No offline videos", systemImage: "arrow.down.circle", description: Text("Download a compatible stream or import a video from Files.")) }
-            ForEach(downloads.items) { item in
+            if downloads.visibleItems.isEmpty { ContentUnavailableView("No offline videos", systemImage: "arrow.down.circle", description: Text("Download a compatible stream or import a video from Files.")) }
+            ForEach(downloads.visibleItems) { item in
                 VStack(alignment: .leading, spacing: 8) {
                     Text(item.media.name).font(.headline)
                     if let subtitle = item.subtitle { Text(subtitle).font(.caption) }

@@ -73,6 +73,15 @@ final class NativeModelTests: XCTestCase {
         let roundTrip = try JSONDecoder().decode(NativeAddon.self, from: JSONEncoder().encode(addon))
         XCTAssertEqual(roundTrip, addon)
     }
+    func testDownloadOwnershipAndProgress() {
+        let media = NativeMedia(mediaID: "demo", type: "movie", name: "Demo", poster: nil, description: nil)
+        let old = NativeDownload(id: UUID(), media: media, videoID: "demo", bytes: 25, status: "Downloading", expectedBytes: 100)
+        XCTAssertEqual(old.ownerID, NativeProfileStorage.defaultID)
+        XCTAssertEqual(old.fraction, 0.25)
+        let new = NativeDownload(id: UUID(), media: media, videoID: "demo", bytes: 150, status: "Ready", expectedBytes: 100, profileID: "profile-two")
+        XCTAssertEqual(new.ownerID, "profile-two")
+        XCTAssertEqual(new.fraction, 1)
+    }
     func testWatchProgressClampsAndMarksComplete() {
         let media = NativeMedia(mediaID: "demo", type: "movie", name: "Demo", poster: nil, description: nil)
         let entry = NativeWatchEntry(media: media, videoID: "demo", subtitle: nil, position: 105, duration: 100, updated: Date())

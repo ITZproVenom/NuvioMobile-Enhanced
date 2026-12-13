@@ -46,6 +46,7 @@ final class NativeProfiles: ObservableObject {
     func remove(_ id: String) {
         guard id != activeID, id != NativeProfileStorage.defaultID else { return }
         do { try NativeDAVVault.forget(profile: id) } catch { return }
+        NativeDownloads.shared.removeProfile(id)
         profiles.removeAll { $0.id == id }
         for base in ["native.addons", "native.saved", "native.watchHistory.v1", "native.collections.v1", "native.channels", "native.channelFavorites.v1"] {
             UserDefaults.standard.removeObject(forKey: NativeProfileStorage.key(base, id: id))
@@ -89,7 +90,7 @@ struct NativeProfilesScreen: View {
                     .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || profiles.profiles.count >= 12)
             }
             Section("Scope") {
-                Text("Add-ons, saved titles, collections, live TV and watch history are separated by profile. Downloads remain shared on this device. Switching profiles turns Discord activity sharing off until you enable it again. Local profiles are not password-protected accounts.")
+                Text("Add-ons, saved titles, collections, live TV, downloads and watch history are separated by profile. Switching profiles turns Discord activity sharing off until you enable it again. Local profiles are not password-protected accounts.")
                     .font(.footnote).foregroundStyle(.secondary)
             }
         }
@@ -100,6 +101,6 @@ struct NativeProfilesScreen: View {
                 removal = nil
             }
             Button("Cancel", role: .cancel) { removal = nil }
-        } message: { Text("This removes the profile's local add-ons, saved titles and history.") }
+        } message: { Text("This removes the profile's local add-ons, saved titles, collections, history, downloaded videos and saved WebDAV credentials.") }
     }
 }

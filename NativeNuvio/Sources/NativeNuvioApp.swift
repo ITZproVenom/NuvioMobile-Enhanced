@@ -32,6 +32,7 @@ struct NativeNuvioApp: App {
                                 library.activateProfile(profile)
                                 history.activateProfile(profile)
                                 collections.activateProfile(profile)
+                                downloads.activateProfile(profile)
                             }
                         } label: {
                             Label(profiles.activeName, systemImage: "person.crop.circle")
