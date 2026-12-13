@@ -112,6 +112,17 @@ final class NativeModelTests: XCTestCase {
         item.status = "Ready"
         XCTAssertFalse(item.canRestart)
     }
+    func testMediaServerURLsAndTokenScope() throws {
+        let root = try XCTUnwrap(NativeServerURL.root("https://example.test/proxy/web/index.html", kind: .emby))
+        XCTAssertEqual(root.absoluteString, "https://example.test/proxy/emby/")
+        XCTAssertNil(NativeServerURL.endpoint(root, ["Items","../private"]))
+        XCTAssertNil(NativeServerURL.scopedPlaybackURL("https://other.test/proxy/emby/stream", root: root, token: "secret"))
+        XCTAssertNil(NativeServerURL.scopedPlaybackURL("/proxy/emby2/stream", root: root, token: "secret"))
+        let url = try XCTUnwrap(NativeServerURL.scopedPlaybackURL("Videos/demo/master.m3u8?api_key=old", root: root, token: "new+token"))
+        let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems
+        XCTAssertEqual(query?.filter { $0.name == "api_key" }.count, 1)
+        XCTAssertEqual(query?.first { $0.name == "api_key" }?.value, "new+token")
+    }
     func testWatchProgressClampsAndMarksComplete() {
         let media = NativeMedia(mediaID: "demo", type: "movie", name: "Demo", poster: nil, description: nil)
         let entry = NativeWatchEntry(media: media, videoID: "demo", subtitle: nil, position: 105, duration: 100, updated: Date())

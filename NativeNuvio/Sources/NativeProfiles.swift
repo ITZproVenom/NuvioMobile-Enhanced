@@ -45,7 +45,10 @@ final class NativeProfiles: ObservableObject {
     }
     func remove(_ id: String) {
         guard id != activeID, id != NativeProfileStorage.defaultID else { return }
-        do { try NativeDAVVault.forget(profile: id) } catch { return }
+        do {
+            try NativeDAVVault.forget(profile: id)
+            try NativeServerVault.forget(owner: id)
+        } catch { return }
         NativeDownloads.shared.removeProfile(id)
         profiles.removeAll { $0.id == id }
         for base in ["native.addons", "native.saved", "native.watchHistory.v1", "native.collections.v1", "native.channels", "native.channelFavorites.v1"] {
@@ -101,6 +104,6 @@ struct NativeProfilesScreen: View {
                 removal = nil
             }
             Button("Cancel", role: .cancel) { removal = nil }
-        } message: { Text("This removes the profile's local add-ons, saved titles, collections, history, downloaded videos and saved WebDAV credentials.") }
+        } message: { Text("This removes the profile's local add-ons, saved titles, collections, history, downloaded videos and saved server credentials.") }
     }
 }

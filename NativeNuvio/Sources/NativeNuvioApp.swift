@@ -40,6 +40,9 @@ struct NativeNuvioApp: App {
                         NavigationLink { AddonScreen(library: library) } label: {
                             Label("Add-ons", systemImage: "puzzlepiece.extension")
                         }
+                        NavigationLink { NativeMediaServerScreen() } label: {
+                            Label("Jellyfin / Emby", systemImage: "server.rack")
+                        }
                         NavigationLink { NativeWebDAVScreen() } label: {
                             Label("WebDAV media server", systemImage: "externaldrive.connected.to.line.below")
                         }
