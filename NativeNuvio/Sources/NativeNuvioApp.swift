@@ -1,8 +1,10 @@
 import SwiftUI
 import AVKit
+import UIKit
 
 @main
 struct NativeNuvioApp: App {
+    @UIApplicationDelegateAdaptor(NativeAppDelegate.self) private var appDelegate
     @Environment(\.scenePhase) private var scenePhase
     @StateObject private var library = NativeLibrary()
     @StateObject private var profiles = NativeProfiles.shared

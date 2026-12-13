@@ -9,7 +9,7 @@ No Kotlin/Compose framework or bridge may enter the new target.
 | Add-ons | HTTPS manifest, catalog and pagination, metadata, streams, search, external subtitles | complete resource negotiation, configuration and sync |
 | Playback | AVPlayer, resume, seek, speed, embedded tracks, SRT/VTT overlay | MPV format parity, custom headers, ASS, advanced rendering, casting |
 | Library | saved items, collections, local profiles, history, watched/unwatched | cross-device account and watch tracking |
-| Offline | direct file downloads, cancel, delete, Files video import | background/resumable queue, HLS, batch, profile isolation |
+| Offline | iOS background direct-file transfers, progress, reattach, cancel, delete, Files import | device validation, resumable queue, HLS, batch, profile isolation |
 | Live TV | HTTPS/local M3U playlist, groups, favorites, search, profile isolation | EPG, provider authentication, catch-up |
 | RPC | original STRATA-pinned Swift gateway, Keychain, test and playback presence | real device/account validation, server-side visibility |
 | Media sources | standard HTTPS direct streams | torrent, Usenet, authenticated cloud and debrid providers, plugins |
