@@ -70,6 +70,7 @@ final class NativeRPC: ObservableObject {
     private var pollTask: Task<Void, Never>?
     private var closeTask: Task<Void, Never>?
     private var validation: Task<Void, Never>?
+    private var validationGeneration = 0
     private var testTask: Task<Void, Never>?
     private var testActive = false
     private var revision = 0
@@ -101,10 +102,18 @@ final class NativeRPC: ObservableObject {
         validating = true
         status = "Validating account"
         validation?.cancel()
+        validationGeneration += 1
+        let generation = validationGeneration
+        let owner = NativeProfileStorage.activeID
         validation = Task {
             let result = await DiscordAccountService.fetchUserInfo(token: value)
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, validationGeneration == generation else { return }
             validating = false
+            validation = nil
+            guard owner == NativeProfileStorage.activeID else {
+                status = "Sharing disabled after profile switch"
+                return
+            }
             guard let user = result else {
                 status = account == nil ? "Validation failed" : "Validation failed; saved account retained"
                 return
@@ -123,8 +132,24 @@ final class NativeRPC: ObservableObject {
         }
     }
 
+    private func cancelValidation() {
+        validationGeneration += 1
+        validation?.cancel()
+        validation = nil
+        validating = false
+    }
+
     func setEnabled(_ value: Bool) {
         guard !value || account != nil else { return }
+        if !value {
+            cancelValidation()
+            if testActive {
+                testTask?.cancel()
+                testTask = nil
+                testActive = false
+                presence = nil
+            }
+        }
         enabled = value
         UserDefaults.standard.set(value, forKey: "native.rpc.enabled")
         if value { publish() }
@@ -139,8 +164,7 @@ final class NativeRPC: ObservableObject {
     }
 
     func forget() {
-        validation?.cancel()
-        validating = false
+        cancelValidation()
         do { try RPCVault.delete() }
         catch { status = "Keychain delete failed; account retained"; return }
         testTask?.cancel()
@@ -160,10 +184,13 @@ final class NativeRPC: ObservableObject {
             if account == nil { restore() }
             if let socket, let presence, enabled, !privateViewing, !rejected {
                 let expected = revision
-                sendTask?.cancel()
+                let previous = sendTask
+                previous?.cancel()
                 sendTask = Task {
+                    await previous?.value
+                    guard !Task.isCancelled, revision == expected, self.socket === socket else { return }
                     await socket.retryNow()
-                    guard !Task.isCancelled, revision == expected else { return }
+                    guard !Task.isCancelled, revision == expected, self.socket === socket else { return }
                     await socket.sendActivity(presence)
                 }
             } else { publish() }
