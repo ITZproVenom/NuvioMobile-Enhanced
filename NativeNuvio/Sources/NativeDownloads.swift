@@ -220,6 +220,14 @@ final class NativeDownloads: ObservableObject {
         }
     }
 
+    func adoptServerVideo(_ temporary: URL, title: String, fileExtension: String) throws {
+        let id = UUID()
+        let (name, size) = try NativeDownloadDisk.move(temporary, id: id, ext: fileExtension)
+        let media = NativeMedia(mediaID: id.uuidString, type: "movie", name: title, poster: nil, description: nil)
+        items.insert(NativeDownload(id: id, media: media, videoID: id.uuidString, filename: name, bytes: size, status: "Ready", expectedBytes: size), at: 0)
+        persist()
+    }
+
     func importVideo(_ source: URL) async throws {
         let ext = source.pathExtension.lowercased()
         guard ["mp4", "m4v", "mov"].contains(ext) else { throw URLError(.unsupportedURL) }

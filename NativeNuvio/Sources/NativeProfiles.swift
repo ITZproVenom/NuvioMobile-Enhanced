@@ -45,6 +45,7 @@ final class NativeProfiles: ObservableObject {
     }
     func remove(_ id: String) {
         guard id != activeID, id != NativeProfileStorage.defaultID else { return }
+        do { try NativeDAVVault.forget(profile: id) } catch { return }
         profiles.removeAll { $0.id == id }
         for base in ["native.addons", "native.saved", "native.watchHistory.v1", "native.collections.v1", "native.channels", "native.channelFavorites.v1"] {
             UserDefaults.standard.removeObject(forKey: NativeProfileStorage.key(base, id: id))

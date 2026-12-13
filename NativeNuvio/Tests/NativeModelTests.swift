@@ -47,6 +47,21 @@ final class NativeModelTests: XCTestCase {
         XCTAssertEqual(channels.first?.tvgID, "channel1")
         XCTAssertEqual(channels.first?.url.absoluteString, "https://example.test/live/a.m3u8")
     }
+    func testDAVScopeRejectsCredentialLeaks() throws {
+        let root = try XCTUnwrap(NativeDAVURL.root("https://example.test/media/"))
+        XCTAssertNotNil(NativeDAVURL.resolve("video.mp4", folder: root, root: root))
+        XCTAssertNil(NativeDAVURL.resolve("https://other.test/media/video.mp4", folder: root, root: root))
+        XCTAssertNil(NativeDAVURL.resolve("/media-other/video.mp4", folder: root, root: root))
+        XCTAssertNil(NativeDAVURL.resolve("/media/%2e%2e/private.mp4", folder: root, root: root))
+    }
+    func testDAVXMLParsing() throws {
+        let root = try XCTUnwrap(NativeDAVURL.root("https://example.test/media/"))
+        let data = Data(#"<d:multistatus xmlns:d="DAV:"><d:response><d:href>/media/</d:href><d:propstat><d:prop><d:resourcetype><d:collection/></d:resourcetype></d:prop></d:propstat></d:response><d:response><d:href>/media/file.mp4</d:href><d:propstat><d:prop><d:displayname>A &amp; B</d:displayname><d:getcontentlength>10</d:getcontentlength></d:prop></d:propstat></d:response></d:multistatus>"#.utf8)
+        let entries = try NativeDAVParser.parse(data, folder: root, root: root)
+        XCTAssertEqual(entries.count, 1)
+        XCTAssertEqual(entries.first?.name, "A & B")
+        XCTAssertEqual(entries.first?.size, 10)
+    }
     func testWatchProgressClampsAndMarksComplete() {
         let media = NativeMedia(mediaID: "demo", type: "movie", name: "Demo", poster: nil, description: nil)
         let entry = NativeWatchEntry(media: media, videoID: "demo", subtitle: nil, position: 105, duration: 100, updated: Date())

@@ -12,7 +12,7 @@ No Kotlin/Compose framework or bridge may enter the new target.
 | Offline | iOS background direct-file transfers, progress, reattach, cancel, delete, Files import | device validation, resumable queue, HLS, batch, profile isolation |
 | Live TV | HTTPS/local M3U playlist, groups, favorites, search, profile isolation | EPG, provider authentication, catch-up |
 | RPC | original STRATA-pinned Swift gateway, Keychain, test and playback presence | real device/account validation, server-side visibility |
-| Media sources | standard HTTPS direct streams | torrent, Usenet, authenticated cloud and debrid providers, plugins |
+| Media sources | standard HTTPS streams; authenticated WebDAV browse and save offline | direct WebDAV streaming, other cloud/debrid providers, torrent, Usenet, plugins |
 | Testing | model/parser tests and IPA packaging workflow | Xcode compile, simulator tests, device testing |
 
 Do not report feature parity or publish a stable replacement until the remaining areas
