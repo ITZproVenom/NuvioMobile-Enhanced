@@ -402,7 +402,7 @@ struct NativeMediaServerScreen: View {
             do {
                 session = try NativeServerVault.load(owner: owner)
                 if let session { await load(session) }
-            } catch { error = "Saved server credentials are unavailable." }
+            } catch { self.error = "Saved server credentials are unavailable." }
         }
         .refreshable { if let session { await load(session) } }
         .confirmationDialog("Forget this server on this device?", isPresented: $confirmForget) {
@@ -418,7 +418,7 @@ struct NativeMediaServerScreen: View {
             let result = try await NativeMediaServerClient.libraries(session)
             guard owner == NativeProfileStorage.activeID, !Task.isCancelled else { return }
             roots = result.items.filter { NativeServerURL.validID($0.id) }
-        } catch { error = "Unable to load libraries. Check your server or sign in again." }
+        } catch { self.error = "Unable to load libraries. Check your server or sign in again." }
     }
     private func connect() async {
         guard let root = NativeServerURL.root(address, kind: kind), !busy else { error = "Use a valid HTTPS server address."; return }
