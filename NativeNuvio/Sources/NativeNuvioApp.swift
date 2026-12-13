@@ -87,6 +87,9 @@ struct BrowseScreen: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 24) {
+                if !featuredItems.isEmpty {
+                    NativeFeaturedCarousel(items: featuredItems, library: library)
+                }
                 if history.entries.contains(where: { !$0.completed }) {
                     VStack(alignment: .leading, spacing: 10) {
                         Text("Continue Watching").font(.title2.bold()).padding(.horizontal)
@@ -136,6 +139,21 @@ struct BrowseScreen: View {
         .task(id: library.addons) { await refresh() }
         .refreshable { await refresh() }
     }
+    private var featuredItems: [NativeMedia] {
+        var seen = Set<String>()
+        var result: [NativeMedia] = []
+        for rail in rails {
+            for item in rail.items {
+                guard let poster = item.poster, let url = URL(string: poster),
+                      url.scheme?.lowercased() == "https", url.host != nil,
+                      seen.insert(item.id).inserted else { continue }
+                result.append(item)
+                if result.count == 6 { return result }
+            }
+        }
+        return result
+    }
+
     private func refresh() async {
         loading = true; message = nil
         defer { loading = false }
@@ -143,6 +161,59 @@ struct BrowseScreen: View {
         guard !Task.isCancelled else { return }
         rails = result
         if rails.isEmpty { message = "Check your add-on URL and network connection." }
+    }
+}
+
+
+private struct NativeFeaturedCarousel: View {
+    let items: [NativeMedia]
+    let library: NativeLibrary
+
+    var body: some View {
+        TabView {
+            ForEach(items) { item in
+                NavigationLink {
+                    DetailScreen(library: library, item: item)
+                } label: {
+                    GeometryReader { geometry in
+                        ZStack(alignment: .bottomLeading) {
+                            Color.black
+                            AsyncImage(url: item.poster.flatMap(URL.init(string:))) { image in
+                                image.resizable().scaledToFill()
+                            } placeholder: {
+                                Color(white: 0.13)
+                            }
+                            .frame(width: geometry.size.width, height: geometry.size.height)
+                            .clipped()
+
+                            LinearGradient(colors: [.clear, .black.opacity(0.25), .black.opacity(0.9)], startPoint: .top, endPoint: .bottom)
+
+                            VStack(alignment: .leading, spacing: 8) {
+                                Text("Featured")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(.white.opacity(0.85))
+                                Text(item.name)
+                                    .font(.largeTitle.bold())
+                                    .lineLimit(2)
+                                Label("View details", systemImage: "play.circle")
+                                    .font(.subheadline.weight(.semibold))
+                            }
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 22)
+                            .padding(.bottom, 46)
+                        }
+                        .frame(width: geometry.size.width, height: geometry.size.height)
+                        .clipped()
+                    }
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(item.name)
+                .accessibilityHint("Opens title details")
+            }
+        }
+        .tabViewStyle(.page(indexDisplayMode: items.count > 1 ? .automatic : .never))
+        .frame(height: 420)
+        .accessibilityIdentifier("home.featured")
     }
 }
 
