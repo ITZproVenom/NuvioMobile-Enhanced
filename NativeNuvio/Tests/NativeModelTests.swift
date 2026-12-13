@@ -39,6 +39,14 @@ final class NativeModelTests: XCTestCase {
         let data = Data(#"{"url":"https://example.test/test.mp4","behaviorHints":{"proxyHeaders":{"request":{"Authorization":"test"}}}}"#.utf8)
         XCTAssertNil(try JSONDecoder().decode(NativeStream.self, from: data).playableURL)
     }
+    func testPlaylistAttributesAndRelativeURL() throws {
+        let text = "#EXTM3U\n#EXTINF:-1 group-title=\"News, Local\" tvg-id=\"channel1\",Test News\nlive/a.m3u8\n"
+        let channels = NativeM3U.parse(text, baseURL: URL(string: "https://example.test/list.m3u"))
+        XCTAssertEqual(channels.first?.name, "Test News")
+        XCTAssertEqual(channels.first?.group, "News, Local")
+        XCTAssertEqual(channels.first?.tvgID, "channel1")
+        XCTAssertEqual(channels.first?.url.absoluteString, "https://example.test/live/a.m3u8")
+    }
     func testWatchProgressClampsAndMarksComplete() {
         let media = NativeMedia(mediaID: "demo", type: "movie", name: "Demo", poster: nil, description: nil)
         let entry = NativeWatchEntry(media: media, videoID: "demo", subtitle: nil, position: 105, duration: 100, updated: Date())
