@@ -1,0 +1,84 @@
+name: Build Native Swift Nuvio IPA
+on:
+  push:
+    branches: [native-swift-rewrite]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: native-swift-ipa-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  ipa:
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - name: Verify available Apple SDK
+        run: |
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+          xcrun simctl list runtimes
+      - name: Parse every native Swift source
+        run: |
+          set -euo pipefail
+          find NativeNuvio/Sources NativeNuvio/Tests -type f -name '*.swift' -print0 |
+            xargs -0 -n 1 xcrun swiftc -frontend -parse
+      - name: Generate Swift-only Xcode target
+        run: |
+          set -euo pipefail
+          command -v xcodegen || HOMEBREW_NO_AUTO_UPDATE=1 brew install xcodegen
+          cd NativeNuvio
+          xcodegen generate
+      - name: Compile native iPhone app
+        run: |
+          set -euo pipefail
+          mkdir -p native-build
+          xcodebuild -project NativeNuvio/NativeNuvio.xcodeproj -scheme NativeNuvio \
+            -configuration Release -destination 'generic/platform=iOS' \
+            -derivedDataPath "$PWD/native-build/derived" \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
+            build 2>&1 | tee native-build/xcodebuild.log
+      - name: Run native unit tests
+        run: |
+          set -euo pipefail
+          DEVICE="$(xcrun simctl list devices available -j | python3 -c 'import json,sys; d=json.load(sys.stdin)["devices"]; print(next(x["udid"] for v in d.values() for x in v if x["name"].startswith("iPhone") and x.get("isAvailable", True)))')"
+          xcodebuild -project NativeNuvio/NativeNuvio.xcodeproj -scheme NativeNuvio \
+            -configuration Debug -destination "platform=iOS Simulator,id=$DEVICE" \
+            -derivedDataPath "$PWD/native-build/test-derived" \
+            CODE_SIGNING_ALLOWED=NO -parallel-testing-enabled NO \
+            test 2>&1 | tee native-build/tests.log
+      - name: Verify and package
+        run: |
+          set -euo pipefail
+          APP=native-build/derived/Build/Products/Release-iphoneos/NativeNuvio.app
+          test -f "$APP/Info.plist"
+          test -f "$APP/NativeNuvio"
+          xcrun lipo -archs "$APP/NativeNuvio" | grep -w arm64
+          if find "$APP" -iname '*ComposeApp*' -o -iname '*kotlin*' | grep -q .; then
+            echo "Legacy Kotlin/Compose runtime detected"
+            exit 1
+          fi
+          if xcrun otool -L "$APP/NativeNuvio" | grep -Ei 'ComposeApp|kotlin'; then
+            exit 1
+          fi
+          mkdir -p native-build/package/Payload
+          ditto "$APP" native-build/package/Payload/NativeNuvio.app
+          (cd native-build/package && zip -qry ../Nuvio-Native-Swift-unsigned.ipa Payload)
+          unzip -tq native-build/Nuvio-Native-Swift-unsigned.ipa
+      - name: Upload native IPA
+        uses: actions/upload-artifact@v7
+        with:
+          name: Nuvio-Native-Swift-unsigned
+          path: native-build/Nuvio-Native-Swift-unsigned.ipa
+          if-no-files-found: error
+          retention-days: 7
+      - name: Upload build failure log
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: NativeNuvio-build-log
+          path: |
+            native-build/xcodebuild.log
+            native-build/tests.log
+          if-no-files-found: ignore
