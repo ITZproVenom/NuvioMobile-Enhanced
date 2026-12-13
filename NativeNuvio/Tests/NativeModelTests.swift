@@ -91,6 +91,16 @@ final class NativeModelTests: XCTestCase {
         XCTAssertNil(NativePlayerPreferences.safeTime(-1))
         XCTAssertEqual(NativePlayerPreferences.safeTime(123), 123)
     }
+    func testXMLTVProgrammeMatchingAndTimezones() throws {
+        let now = try XCTUnwrap(NativeXMLTV.date("20261213120000 +0000"))
+        let xml = #"<tv><programme channel="demo" start="20261213173000 +0530" stop="20261213183000 +0530"><title>A &amp; B</title></programme><programme channel="demo" start="20261213130000 +0000" stop="20261213140000 +0000"><title>Next</title></programme><programme channel="unrelated" start="20261213120000 +0000" stop="20261213130000 +0000"><title>Ignore</title></programme></tv>"#
+        let programmes = try NativeXMLTV.parse(Data(xml.utf8), channelIDs: ["demo"], now: now)
+        XCTAssertEqual(programmes.count, 2)
+        let pair = NativeXMLTV.currentAndNext(programmes, at: now)
+        XCTAssertEqual(pair.0?.title, "A & B")
+        XCTAssertEqual(pair.1?.title, "Next")
+        XCTAssertThrowsError(try NativeXMLTV.parse(Data("<!DOCTYPE tv><tv/>".utf8), channelIDs: ["demo"], now: now))
+    }
     func testWatchProgressClampsAndMarksComplete() {
         let media = NativeMedia(mediaID: "demo", type: "movie", name: "Demo", poster: nil, description: nil)
         let entry = NativeWatchEntry(media: media, videoID: "demo", subtitle: nil, position: 105, duration: 100, updated: Date())

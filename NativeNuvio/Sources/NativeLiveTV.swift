@@ -1,6 +1,7 @@
 import SwiftUI
 import Foundation
 import UniformTypeIdentifiers
+import Combine
 
 struct NativeChannel: Identifiable, Codable {
     var name: String
@@ -54,6 +55,10 @@ enum NativeM3U {
 
 struct NativeLiveTVScreen: View {
     @State private var channels: [NativeChannel] = []
+    @State private var programmes: [NativeProgramme] = []
+    @State private var guideTime = Date()
+    private let guideTimer = Timer.publish(every: 60, on: .main, in: .common).autoconnect()
+    private var guideByChannel: [String: [NativeProgramme]] { Dictionary(grouping: programmes, by: \.channel) }
     @State private var favorites: Set<String> = []
     @State private var input = ""
     @State private var query = ""
@@ -78,6 +83,7 @@ struct NativeLiveTVScreen: View {
         }
     }
     var body: some View {
+        let guide = guideByChannel
         List {
             Section("Your authorized playlist") {
                 SecureField("HTTPS M3U URL", text: $input).keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
@@ -86,7 +92,8 @@ struct NativeLiveTVScreen: View {
                 if let error { Text(error).font(.caption).foregroundStyle(.red) }
                 if !channels.isEmpty {
                     Button("Remove playlist", role: .destructive) {
-                        channels = []; favorites = []; group = nil; onlyFavorites = false
+                        channels = []; favorites = []
+                        programmes = []; group = nil; onlyFavorites = false
                         UserDefaults.standard.removeObject(forKey: channelsKey)
                         UserDefaults.standard.removeObject(forKey: favoritesKey)
                     }.disabled(loading)
@@ -94,6 +101,9 @@ struct NativeLiveTVScreen: View {
             }
             if !channels.isEmpty {
                 Section("Filter") {
+                    NavigationLink {
+                        NativeGuideScreen(channels: channels, programmes: $programmes)
+                    } label: { Label("TV guide", systemImage: "calendar") }
                     Toggle("Favorites only", isOn: $onlyFavorites)
                     if !groups.isEmpty {
                         Picker("Group", selection: $group) {
@@ -113,6 +123,11 @@ struct NativeLiveTVScreen: View {
                             VStack(alignment: .leading) {
                                 Text(channel.name)
                                 if let group = channel.group { Text(group).font(.caption).foregroundStyle(.secondary) }
+                                if let id = channel.tvgID, let shows = guide[id] {
+                                    let pair = NativeXMLTV.currentAndNext(shows, at: guideTime)
+                                    if let current = pair.0 { Text("Now: " + current.title).font(.caption).lineLimit(1) }
+                                    if let next = pair.1 { Text("Next: " + next.title).font(.caption2).foregroundStyle(.secondary).lineLimit(1) }
+                                }
                             }
                             Spacer()
                             if favorites.contains(channel.id) { Image(systemName: "star.fill").foregroundStyle(.yellow) }
@@ -126,6 +141,7 @@ struct NativeLiveTVScreen: View {
                 }
             }
         }.navigationTitle("Live TV").searchable(text: $query)
+        .onReceive(guideTimer) { guideTime = $0 }
         .task {
             if let data = UserDefaults.standard.data(forKey: channelsKey) {
                 channels = (try? JSONDecoder().decode([NativeChannel].self, from: data)) ?? []
@@ -151,6 +167,7 @@ struct NativeLiveTVScreen: View {
         let result = NativeM3U.parse(text, baseURL: baseURL)
         guard !result.isEmpty else { error = "No compatible HTTPS channels found."; return }
         channels = result
+        programmes = []
         group = nil
         favorites = favorites.intersection(Set(result.map(\.id)))
         if let encoded = try? JSONEncoder().encode(channels) { UserDefaults.standard.set(encoded, forKey: channelsKey) }
