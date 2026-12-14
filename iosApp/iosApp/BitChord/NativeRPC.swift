@@ -58,6 +58,11 @@ private enum RPCVault {
 @MainActor
 final class NativeRPC: ObservableObject {
     static let shared = NativeRPC()
+    // Use the app's own public icon, pinned to a revision. No auth or playback metadata is sent to its host.
+    private static let brandAssets = DiscordAssets(
+        largeImage: "https://raw.githubusercontent.com/ITZproVenom/NuvioMobile-Enhanced/e9e7333540665154cc41087df1ae25e8e8f4b744/iosApp/iosApp/Assets.xcassets/AppIcon.appiconset/app-icon-1024.png",
+        largeText: "Nuvio"
+    )
     @Published private(set) var username: String?
     @Published private(set) var status = "Disconnected"
     @Published private(set) var enabled = false
@@ -211,7 +216,8 @@ final class NativeRPC: ObservableObject {
             name: "Nuvio", state: state, details: String(title.prefix(128)),
             type: DiscordActivityType.playing.rawValue,
             statusDisplayType: DiscordStatusDisplayType.name.rawValue,
-            timestamps: playing ? DiscordTimestamps(start: start, end: end) : nil
+            timestamps: playing ? DiscordTimestamps(start: start, end: end) : nil,
+            assets: Self.brandAssets
         )
         let next = DiscordPresence(activities: [activity], afk: false, since: 0, status: "online")
         presence = next
@@ -233,7 +239,8 @@ final class NativeRPC: ObservableObject {
             DiscordActivity(name: "Nuvio",
                             type: DiscordActivityType.playing.rawValue,
                             statusDisplayType: DiscordStatusDisplayType.name.rawValue,
-                            timestamps: DiscordTimestamps(start: Int64(Date().timeIntervalSince1970 * 1000)))
+                            timestamps: DiscordTimestamps(start: Int64(Date().timeIntervalSince1970 * 1000)),
+                            assets: Self.brandAssets)
         ], afk: false, since: 0, status: "online")
         publish()
         testTask = Task {
