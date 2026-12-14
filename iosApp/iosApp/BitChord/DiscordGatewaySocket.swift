@@ -266,6 +266,14 @@ public actor DiscordGatewaySocket {
         await sendPresence(presence)
     }
 
+    /// Refreshes an existing connection without starting a new one from the background.
+    public func updateActivityOnExistingSession(_ presence: DiscordPresence) async {
+        guard !closed, !authenticationRejected, !Task.isCancelled else { return }
+        lastPresence = presence
+        guard isConnected() else { return }
+        await sendPresence(presence)
+    }
+
     /// Publishes an activity-less presence (how Discord is told to clear the
     /// card) without waiting for a session. With the socket already down there
     /// is nothing left on Discord to clear; recording it as `lastPresence` is

@@ -78,6 +78,8 @@ final class NativeRPC: ObservableObject {
     private var revision = 0
     private var lastSent: DiscordPresence?
     private var foreground = true
+    private var playbackLease: UIBackgroundTaskIdentifier = .invalid
+    private var playbackLeaseRevision = 0
 
     private init() {
         privateViewing = UserDefaults.standard.bool(forKey: "nuvio.bit-chord-rpc.privateViewing")
@@ -213,7 +215,7 @@ final class NativeRPC: ObservableObject {
         )
         let next = DiscordPresence(activities: [activity], afk: false, since: 0, status: "online")
         presence = next
-        publish()
+        publish(allowBackgroundPlaybackUpdate: true)
     }
 
     func clear() {
@@ -241,11 +243,12 @@ final class NativeRPC: ObservableObject {
         }
     }
 
-    private func publish() {
+    private func publish(allowBackgroundPlaybackUpdate: Bool = false) {
         guard enabled, !privateViewing, !BitChordMenuEntryKt.isBitChordHostPrivateViewing(), !rejected, let account,
               account.profile == ProfileRepository.shared.activeProfileId, let presence else { stopSocket(); return }
-        // Cache new playback state while inactive; do not clear an already-sent activity.
-        guard foreground else { return }
+        let backgroundUpdate = !foreground
+        // Only real playback callbacks may update an existing session while away.
+        guard !backgroundUpdate || (allowBackgroundPlaybackUpdate && socket != nil) else { return }
         guard presence != lastSent || socket == nil else { return }
         if socket == nil {
             let next = DiscordGatewaySocket(token: account.credential)
@@ -287,15 +290,45 @@ final class NativeRPC: ObservableObject {
             await priorClose?.value
             await previous?.value
             guard !Task.isCancelled, revision == expected, self.socket === socket else { return }
-            await socket.connect()
-            await socket.sendActivity(presence)
+            if backgroundUpdate && !foreground {
+                let leaseRevision = beginPlaybackLease()
+                defer { endPlaybackLease(leaseRevision) }
+                await socket.updateActivityOnExistingSession(presence)
+            } else {
+                await socket.connect()
+                await socket.sendActivity(presence)
+            }
         }
+    }
+
+    // Give a real playback transition time to write its frame; never keep Nuvio alive indefinitely.
+    private func beginPlaybackLease() -> Int {
+        endPlaybackLease(playbackLeaseRevision)
+        playbackLeaseRevision += 1
+        let leaseRevision = playbackLeaseRevision
+        playbackLease = UIApplication.shared.beginBackgroundTask(withName: "Nuvio playback presence update") { [weak self] in
+            Task { @MainActor in
+                guard let self, self.playbackLeaseRevision == leaseRevision,
+                      self.playbackLease != .invalid else { return }
+                self.sendTask?.cancel()
+                self.endPlaybackLease(leaseRevision)
+            }
+        }
+        return leaseRevision
+    }
+
+    private func endPlaybackLease(_ leaseRevision: Int) {
+        guard playbackLeaseRevision == leaseRevision, playbackLease != .invalid else { return }
+        let lease = playbackLease
+        playbackLease = .invalid
+        UIApplication.shared.endBackgroundTask(lease)
     }
 
     private func stopSocket() {
         revision += 1
         let previous = sendTask
         previous?.cancel()
+        endPlaybackLease(playbackLeaseRevision)
         sendTask = nil
         pollTask?.cancel()
         pollTask = nil
