@@ -200,12 +200,14 @@ fun SearchScreen(
             }
     }
 
-    ScreenActivityEffect(query, lastRequestedQuery, uiState.isLoading, uiState.sections) { screenActive ->
+    ScreenActivityEffect(query, lastRequestedQuery, uiState.resultsQuery, uiState.sections) { screenActive ->
         if (!screenActive) return@ScreenActivityEffect
         val normalizedQuery = query.trim()
         if (normalizedQuery.isBlank()) return@ScreenActivityEffect
         if (lastRequestedQuery != normalizedQuery) return@ScreenActivityEffect
-        if (uiState.isLoading || uiState.sections.isEmpty()) return@ScreenActivityEffect
+        if (uiState.resultsQuery?.equals(normalizedQuery, ignoreCase = true) != true ||
+            uiState.sections.isEmpty()
+        ) return@ScreenActivityEffect
         SearchHistoryRepository.recordSearch(normalizedQuery)
     }
 
@@ -381,7 +383,10 @@ fun SearchScreen(
                     )
                 } else {
                     val normalizedQuery = query.trim()
-                    val isWaitingForSearch = normalizedQuery.isNotBlank() && lastRequestedQuery != normalizedQuery
+                    val isWaitingForSearch = normalizedQuery.isNotBlank() && (
+                        lastRequestedQuery != normalizedQuery || (uiState.sections.isNotEmpty() &&
+                            uiState.resultsQuery?.equals(normalizedQuery, ignoreCase = true) != true)
+                    )
                     when {
                         isWaitingForSearch -> {
                             items(2) {
@@ -435,7 +440,16 @@ fun SearchScreen(
                                     modifier = Modifier.padding(bottom = 12.dp),
                                     watchedKeys = watchedUiState.watchedKeys,
                                     fullyWatchedSeriesKeys = fullyWatchedSeriesKeys,
-                                    onPosterClick = onPosterClick,
+                                    onPosterClick = onPosterClick?.let { open ->
+                                        { meta: MetaPreview ->
+                                            if (lastRequestedQuery == normalizedQuery &&
+                                                uiState.resultsQuery?.equals(normalizedQuery, ignoreCase = true) == true
+                                            ) {
+                                                SearchHistoryRepository.recordSearch(normalizedQuery)
+                                            }
+                                            open(meta)
+                                        }
+                                    },
                                     onPosterLongClick = onPosterLongClick,
                                 )
                             }

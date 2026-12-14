@@ -19,6 +19,8 @@ import com.nuvio.app.features.watchprogress.WatchProgressClock
 import com.nuvio.app.features.watchprogress.WatchProgressPlaybackSession
 import com.nuvio.app.features.watchprogress.WatchProgressRepository
 import com.nuvio.app.features.watchprogress.buildPlaybackVideoId
+import com.nuvio.app.features.watchprogress.isWatchProgressComplete
+import com.nuvio.app.features.watchprogress.shouldStoreWatchProgress
 import com.nuvio.app.features.watching.domain.isShortPlaceholderDuration
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -568,10 +570,17 @@ internal fun PlayerScreenRuntime.persistPlaybackProgressTick() {
     notifySmartDownloadsProgress()
     val now = WatchProgressClock.nowEpochMs()
     if (now - lastProgressPersistEpochMs < PlaybackProgressPersistIntervalMs) return
+    // An initial 0 ms snapshot is not persisted and must not consume the first save interval.
+    val snapshot = playbackSnapshot
+    val positionMs = snapshot.positionMs.coerceAtLeast(0L)
+    val durationMs = snapshot.durationMs.coerceAtLeast(0L)
+    if (!shouldStoreWatchProgress(positionMs, durationMs) &&
+        !isWatchProgressComplete(positionMs, durationMs, isEnded = snapshot.isEnded)
+    ) return
     lastProgressPersistEpochMs = now
     WatchProgressRepository.upsertPlaybackProgress(
         session = playbackSession,
-        snapshot = playbackSnapshot,
+        snapshot = snapshot,
         syncRemote = false,
     )
 }

@@ -194,6 +194,7 @@ object SearchRepository {
                         _uiState.value = SearchUiState(
                             isLoading = true,
                             sections = sections,
+                            resultsQuery = normalizedQuery,
                         )
                     }
                 }
@@ -210,6 +211,7 @@ object SearchRepository {
             _uiState.value = SearchUiState(
                 isLoading = sections.isEmpty() && hasPendingAddonManifests,
                 sections = sections,
+                resultsQuery = normalizedQuery,
                 emptyStateReason = when {
                     sections.isNotEmpty() -> null
                     hasPendingAddonManifests -> null

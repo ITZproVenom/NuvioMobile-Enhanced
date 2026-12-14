@@ -16,6 +16,7 @@ data class SearchUiState(
     val sections: List<HomeCatalogSection> = emptyList(),
     val emptyStateReason: SearchEmptyStateReason? = null,
     val errorMessage: String? = null,
+    val resultsQuery: String? = null,
 )
 
 enum class DiscoverEmptyStateReason {
