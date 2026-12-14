@@ -162,6 +162,8 @@ public actor DiscordGatewaySocket {
     private var currentTransport: (any DiscordGatewayTransport)?
     private var lastPresence: DiscordPresence?
     private var deliveredPresence: DiscordPresence?
+    private var writtenPresence: DiscordPresence?
+    private var presenceTransportGeneration = 0
 
     public init(
         token: String,
@@ -216,6 +218,8 @@ public actor DiscordGatewaySocket {
     public func close() async {
         closed = true
         sessionReady = false
+        presenceTransportGeneration += 1
+        writtenPresence = nil
         lastPresence = nil
         heartbeatTask?.cancel()
         heartbeatTask = nil
@@ -230,6 +234,11 @@ public actor DiscordGatewaySocket {
 
     public func isConnected() -> Bool {
         sessionReady && !isStale()
+    }
+
+    /// Confirms a local WebSocket write, not that Discord displayed the card.
+    public func hasWrittenActivity(_ presence: DiscordPresence) -> Bool {
+        isConnected() && writtenPresence == presence
     }
 
     /// Whether Discord refused the token. The socket has stopped for good; the owner of the token
@@ -356,7 +365,9 @@ public actor DiscordGatewaySocket {
     private func teardownSocket() async {
         sessionReady = false
         awaitingAck = false
+        presenceTransportGeneration += 1
         deliveredPresence = nil
+        writtenPresence = nil
         heartbeatTask?.cancel()
         heartbeatTask = nil
         await currentTransport?.close()
@@ -528,7 +539,8 @@ public actor DiscordGatewaySocket {
     private func sendPresence(_ presence: DiscordPresence) async {
         // Discord rate-limits presence updates and both this call and the
         // fresh-session replay fire with the same payload; the second is dropped.
-        if deliveredPresence == presence { return }
+        guard sessionReady, !closed, lastPresence == presence, deliveredPresence != presence else { return }
+        let generation = presenceTransportGeneration
         guard let text = try? DiscordGatewayFrames.presenceUpdate(presence) else { return }
         guard let transport = currentTransport else { return }
         // Recorded before the send suspends. A new session reaches here twice at once, from the push
@@ -537,9 +549,14 @@ public actor DiscordGatewaySocket {
         deliveredPresence = presence
         do {
             try await transport.send(text)
+            guard generation == presenceTransportGeneration, sessionReady,
+                  deliveredPresence == presence else { return }
+            writtenPresence = presence
         } catch {
-            // Not delivered after all, so the next session still replays it.
+            guard generation == presenceTransportGeneration else { return }
+            // Leave the newest desired activity in lastPresence for replay on reconnect.
             if deliveredPresence == presence { deliveredPresence = nil }
+            if !Task.isCancelled, sessionReady { await dropSocket(why: "presence write failed") }
         }
     }
 

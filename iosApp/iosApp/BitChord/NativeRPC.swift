@@ -242,8 +242,10 @@ final class NativeRPC: ObservableObject {
     }
 
     private func publish() {
-        guard foreground, enabled, !privateViewing, !BitChordMenuEntryKt.isBitChordHostPrivateViewing(), !rejected, let account,
+        guard enabled, !privateViewing, !BitChordMenuEntryKt.isBitChordHostPrivateViewing(), !rejected, let account,
               account.profile == ProfileRepository.shared.activeProfileId, let presence else { stopSocket(); return }
+        // Cache new playback state while inactive; do not clear an already-sent activity.
+        guard foreground else { return }
         guard presence != lastSent || socket == nil else { return }
         if socket == nil {
             let next = DiscordGatewaySocket(token: account.credential)
@@ -256,6 +258,9 @@ final class NativeRPC: ObservableObject {
                           !BitChordMenuEntryKt.isBitChordHostPrivateViewing() else { clear(); return }
                     let refused = await next.isAuthenticationRejected()
                     let ready = await next.isConnected()
+                    let sent = if let presence = self.presence {
+                        await next.hasWrittenActivity(presence)
+                    } else { false }
                     guard !Task.isCancelled, revision == expected, socket === next else { return }
                     if refused {
                         rejected = true
@@ -263,7 +268,11 @@ final class NativeRPC: ObservableObject {
                         status = "Discord rejected authentication (4004); account retained. Reconnect explicitly."
                         return
                     }
-                    status = ready ? "Gateway ready; activity queued (visibility unverified)" : "Connecting / resuming"
+                    if sent && ready {
+                        status = "Activity sent; Discord visibility unverified"
+                    } else {
+                        status = ready ? "Gateway ready; sending activity" : "Connecting / resuming"
+                    }
                     try? await Task.sleep(nanoseconds: 1_000_000_000)
                 }
             }
@@ -312,6 +321,8 @@ struct NativeRPCSettings: View {
         Form {
             Section("Connection") {
                 Text(rpc.status)
+                    .lineLimit(nil)
+                    .fixedSize(horizontal: false, vertical: true)
                 if let username = rpc.username {
                     LabeledContent("Account", value: username)
                     Toggle("Share viewing activity", isOn: Binding(get: { rpc.enabled }, set: rpc.setEnabled))

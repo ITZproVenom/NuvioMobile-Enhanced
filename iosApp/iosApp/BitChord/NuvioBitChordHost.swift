@@ -6,7 +6,6 @@ import ComposeApp
 final class NuvioBitChordHost: ObservableObject {
     @Published var showSettings = false
     private var registered = false
-    private var active = true
     private var mediaTitle: String?
     private var mediaSubtitle: String?
     private var estimatedStart: Int64?
@@ -33,8 +32,7 @@ final class NuvioBitChordHost: ObservableObject {
     }
 
     func sceneChanged(_ nowActive: Bool) {
-        active = nowActive
-        if !nowActive { reset() }
+        // Losing focus is not a playback stop. Keep the last activity while iOS allows it.
         NativeRPC.shared.sceneChanged(active: nowActive)
     }
 
@@ -46,7 +44,7 @@ final class NuvioBitChordHost: ObservableObject {
     }
 
     private func receive(_ payload: String?) {
-        guard active, !BitChordMenuEntryKt.isBitChordHostPrivateViewing() else { reset(); return }
+        guard !BitChordMenuEntryKt.isBitChordHostPrivateViewing() else { reset(); return }
         guard let payload, let data = payload.data(using: .utf8),
               let item = try? JSONDecoder().decode(Playback.self, from: data),
               item.profile == ProfileRepository.shared.activeProfileId,
