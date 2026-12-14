@@ -1,8 +1,8 @@
-name: Build BitChord RPC Reliability IPA
+name: Build BitChord RPC macOS Latest Comparison
 
 on:
   push:
-    branches: [bitchord-rpc-reliability, ios-strata-bit-chord-menu]
+    branches: ['ci/nuvio-macos-latest-comparison']
   pull_request:
     branches: [enhanced]
     paths:
@@ -23,7 +23,7 @@ jobs:
     # The branch push builds the IPA; PR synchronization cancels older PR packaging runs without duplicating compilation.
     if: github.event_name != 'pull_request'
     name: Build unsigned full Debug IPA
-    runs-on: xcode-27
+    runs-on: macos-latest
     timeout-minutes: 60
     env:
       GRADLE_OPTS: -Dfile.encoding=UTF-8
