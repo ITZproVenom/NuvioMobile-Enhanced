@@ -230,7 +230,7 @@ final class NativeRPC: ObservableObject {
         guard enabled, !privateViewing, !BitChordMenuEntryKt.isBitChordHostPrivateViewing(), !rejected, !testActive, presence == nil else { return }
         testActive = true
         presence = DiscordPresence(activities: [
-            DiscordActivity(name: "Nuvio", details: "Native STRATA RPC test",
+            DiscordActivity(name: "Nuvio",
                             type: DiscordActivityType.playing.rawValue,
                             statusDisplayType: DiscordStatusDisplayType.name.rawValue,
                             timestamps: DiscordTimestamps(start: Int64(Date().timeIntervalSince1970 * 1000)))
