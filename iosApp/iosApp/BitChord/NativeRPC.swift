@@ -58,11 +58,24 @@ private enum RPCVault {
 @MainActor
 final class NativeRPC: ObservableObject {
     static let shared = NativeRPC()
-    // Use the app's public icon as activity artwork for playback and the RPC preview.
     private static let brandAssets = DiscordAssets(
         largeImage: "https://raw.githubusercontent.com/ITZproVenom/NuvioMobile-Enhanced/e9e7333540665154cc41087df1ae25e8e8f4b744/iosApp/iosApp/Assets.xcassets/AppIcon.appiconset/app-icon-1024.png",
         largeText: "Nuvio"
     )
+    // Only known public image CDN routes: no addon URLs, user info, query strings, or stream URLs.
+    private static let publicArtworkPatterns = [
+        #"^(?i:https://image\.tmdb\.org)/t/p/(original|[wh][1-9][0-9]{1,3})/[A-Za-z0-9_-]{12,80}\.(jpg|jpeg|png|webp)$"#,
+        #"^(?i:https://images\.metahub\.space)/poster/(small|medium|large)/tt[0-9]{7,12}/img$"#,
+    ]
+
+    private static func activityArtwork(for title: String, candidates: [String]) -> DiscordAssets {
+        guard let image = candidates.first(where: { candidate in
+            candidate.utf8.count <= 200 && publicArtworkPatterns.contains { pattern in
+                candidate.range(of: pattern, options: .regularExpression) == candidate.startIndex..<candidate.endIndex
+            }
+        }) else { return brandAssets }
+        return DiscordAssets(largeImage: image, largeText: String(title.prefix(128)))
+    }
     @Published private(set) var username: String?
     @Published private(set) var status = "Disconnected"
     @Published private(set) var enabled = false
@@ -207,7 +220,7 @@ final class NativeRPC: ObservableObject {
         // No audio trick, fake background execution, or perpetual task.
     }
 
-    func update(title: String, subtitle: String?, start: Int64?, end: Int64?, playing: Bool) {
+    func update(title: String, subtitle: String?, start: Int64?, end: Int64?, playing: Bool, artworkCandidates: [String]) {
         testTask?.cancel()
         testActive = false
         let detail = subtitle?.isEmpty == false ? subtitle : nil
@@ -217,7 +230,7 @@ final class NativeRPC: ObservableObject {
             type: DiscordActivityType.playing.rawValue,
             statusDisplayType: DiscordStatusDisplayType.name.rawValue,
             timestamps: playing ? DiscordTimestamps(start: start, end: end) : nil,
-            assets: Self.brandAssets
+            assets: Self.activityArtwork(for: title, candidates: artworkCandidates)
         )
         let next = DiscordPresence(activities: [activity], afk: false, since: 0, status: "online")
         presence = next

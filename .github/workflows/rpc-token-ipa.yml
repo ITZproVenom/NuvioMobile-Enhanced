@@ -60,6 +60,10 @@ jobs:
           xcodebuild -version
           xcrun --sdk iphoneos --show-sdk-version
 
+      - name: Verify native artwork offline
+        if: github.ref_name == 'ios-rpc-icon-qa'
+        run: python3 scripts/test-native-rpc-artwork.py
+
       - name: Restore upstream public client configuration
         run: |
           set -euo pipefail

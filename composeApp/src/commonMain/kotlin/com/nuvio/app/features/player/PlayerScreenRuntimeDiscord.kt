@@ -10,6 +10,7 @@ import com.nuvio.app.core.i18n.localizedSeasonEpisodeCode
 import com.nuvio.app.features.discord.DiscordPlaybackInfo
 import com.nuvio.app.features.discord.DiscordRpcConfig
 import com.nuvio.app.features.discord.DiscordRpcRepository
+import com.nuvio.app.features.discord.useNativeBitChord
 import kotlinx.coroutines.flow.distinctUntilChanged
 
 private val imdbIdPattern = Regex("tt\\d{5,}")
@@ -82,6 +83,20 @@ private fun PlayerScreenRuntime.buildDiscordPlaybackInfo(subtitle: String?): Dis
         ?: imdbId?.let(DiscordRpcConfig::metahubPosterUrl)
         ?: artworkCandidates.firstOrNull { it.length <= DiscordRpcConfig.MAX_ARTWORK_URL_LENGTH }
 
+    val nativeArtworkCandidates = if (!useNativeBitChord() || isLiveTvPlayback) {
+        emptyList()
+    } else {
+        // For episodes, retain the parent show's artwork and avoid active stream URLs.
+        val parent = listOfNotNull(metaUiState.meta, playerMeta).firstOrNull { it.id == parentMetaId }
+        val parentImdbId = imdbIdPattern.find(parentMetaId)?.value
+            ?: parent?.imdbId?.let { imdbIdPattern.find(it)?.value }
+        listOf(parent?.poster, poster, parent?.background, background, parentImdbId?.let(DiscordRpcConfig::metahubPosterUrl))
+            .mapNotNull { candidate ->
+                candidate?.trim()?.takeIf { it.isNotEmpty() && it.length <= DiscordRpcConfig.MAX_ARTWORK_URL_LENGTH }
+            }
+            .distinct()
+    }
+
     return DiscordPlaybackInfo(
         title = displayTitle,
         subtitle = subtitle,
@@ -92,5 +107,6 @@ private fun PlayerScreenRuntime.buildDiscordPlaybackInfo(subtitle: String?): Dis
         durationMs = snapshot.durationMs,
         isLive = isLiveTvPlayback,
         imdbId = imdbId,
+        nativeArtworkCandidates = nativeArtworkCandidates,
     )
 }
