@@ -13,6 +13,7 @@ final class NuvioBitChordHost: ObservableObject {
     private struct Playback: Decodable {
         let title: String
         let subtitle: String?
+        let artworkCandidates: [String]?
         let playing: Bool
         let live: Bool
         let position: Int64
@@ -59,6 +60,9 @@ final class NuvioBitChordHost: ObservableObject {
         mediaSubtitle = item.subtitle
         let end = (!item.live && item.duration > 0 && item.duration <= 30 * 24 * 60 * 60 * 1000)
             ? estimatedStart.map { $0 + item.duration } : nil
-        NativeRPC.shared.update(title: item.title, subtitle: item.subtitle, start: estimatedStart, end: end, playing: item.playing)
+        NativeRPC.shared.update(
+            title: item.title, subtitle: item.subtitle, start: estimatedStart, end: end,
+            playing: item.playing, artworkCandidates: item.artworkCandidates ?? []
+        )
     }
 }

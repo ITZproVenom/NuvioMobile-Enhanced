@@ -27,6 +27,8 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonPrimitive
 import nuvio.composeapp.generated.resources.Res
 import nuvio.composeapp.generated.resources.discord_rpc_activity_competing
 import nuvio.composeapp.generated.resources.discord_rpc_activity_listening
@@ -147,6 +149,7 @@ internal data class DiscordPlaybackInfo(
     val isLive: Boolean = false,
     val imdbId: String? = null,
     val isTest: Boolean = false,
+    val nativeArtworkCandidates: List<String> = emptyList(),
 ) {
     val isPaused: Boolean
         get() = !isPlaying && !isLoading
@@ -301,6 +304,12 @@ internal object DiscordRpcRepository {
         }
     }
 
+    private fun nativeArtworkEnabled(): Boolean =
+        DiscordRpcStorage.loadSettingsPayload()?.let { payload ->
+            // Read the display preference only; the separate native session is unchanged.
+            runCatching { json.decodeFromString<DiscordRpcSettings>(payload).showPoster }.getOrDefault(false)
+        } ?: true
+
     fun updatePlayback(info: DiscordPlaybackInfo) {
         if (useNativeBitChord()) {
             if (isBitChordHostPrivateViewing() || info.isTest || info.isLoading || info.title.isBlank()) {
@@ -310,6 +319,9 @@ internal object DiscordRpcRepository {
             val payload = buildJsonObject {
                 put("title", info.title)
                 info.subtitle?.let { put("subtitle", it) }
+                if (info.nativeArtworkCandidates.isNotEmpty() && nativeArtworkEnabled()) {
+                    put("artworkCandidates", JsonArray(info.nativeArtworkCandidates.map { JsonPrimitive(it) }))
+                }
                 put("playing", info.isPlaying)
                 put("live", info.isLive)
                 put("position", info.positionMs)
