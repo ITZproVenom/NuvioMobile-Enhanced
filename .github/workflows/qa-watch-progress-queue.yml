@@ -16,21 +16,33 @@ jobs:
     timeout-minutes: 18
     env:
       SOURCE_SHA: 8abf91544e6a10866dbfa6a647fa63d580655e3f
+      PREVIOUS_WORKFLOW_SHA: 740d81c31b4d51d281af8228b07fc12d9c8ec5c4
       WORKFLOW_PATH: .github/workflows/qa-watch-progress-queue.yml
     defaults:
       run:
         shell: bash
     steps:
-      - uses: actions/checkout@v6
-        with:
-          fetch-depth: 2
-          persist-credentials: false
+      - name: Checkout public source without submodule traversal
+        env:
+          GIT_TERMINAL_PROMPT: '0'
+          GIT_CONFIG_GLOBAL: /dev/null
+          GIT_CONFIG_SYSTEM: /dev/null
+        run: |
+          test "$GITHUB_REF" = "refs/heads/qa/history-4280344d"
+          git init --quiet .
+          git remote add origin https://github.com/ITZproVenom/NuvioMobile-Enhanced.git
+          git -c protocol.version=2 fetch --no-tags --depth=3 --no-recurse-submodules origin "$GITHUB_SHA"
+          git -c submodule.recurse=false checkout --quiet --detach --no-recurse-submodules FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
 
       - name: Verify isolated workflow-only child
         run: |
           test "$GITHUB_REF" = "refs/heads/qa/history-4280344d"
-          test "$(git rev-parse HEAD^)" = "$SOURCE_SHA"
+          test "$(git rev-parse HEAD^)" = "$PREVIOUS_WORKFLOW_SHA"
+          test "$(git rev-parse HEAD^^)" = "$SOURCE_SHA"
           test "$(git diff --name-only HEAD^ HEAD)" = "$WORKFLOW_PATH"
+          test "$(git diff --name-only HEAD^^ HEAD^)" = "$WORKFLOW_PATH"
+          test -f composeApp/libs/nuvio-libass-release.aar
 
       - uses: actions/setup-java@v5
         with:
