@@ -160,6 +160,52 @@ final class NativeRPC: ObservableObject {
     private var revision = 0
     private var lastSent: DiscordPresence?
     private var foreground = true
+    private struct Browsing: Equatable {
+        let label: String
+        let title: String?
+        let poster: String?
+        let profile: Int32
+    }
+    private var page: Browsing?
+    private var showingPage = false
+    private var pageStart: Int64?
+
+    func browse(_ label: String?, title: String? = nil, poster: String? = nil) {
+        let next = label.map { Browsing(label: $0, title: title, poster: poster,
+                                       profile: ProfileRepository.shared.activeProfileId) }
+        if page?.label != next?.label || page?.title != next?.title { pageStart = nil }
+        page = next
+        refreshPage()
+    }
+
+    private func refreshPage() {
+        guard !testActive, showingPage || presence == nil else { return }
+        guard let page, foreground, enabled, !privateViewing, !rejected,
+              !BitChordMenuEntryKt.isBitChordHostPrivateViewing(),
+              page.profile == ProfileRepository.shared.activeProfileId,
+              account?.profile == page.profile else {
+            if showingPage {
+                showingPage = false
+                presence = nil
+                pageStart = nil
+                stopSocket()
+            }
+            return
+        }
+        if pageStart == nil { pageStart = Int64(Date().timeIntervalSince1970 * 1000) }
+        let allowArt = NativeTitleArtworkPreferenceKt.bitChordTitleArtworkState().enabled
+        var art = Self.activityArtwork(for: page.title ?? "Nuvio", candidates: allowArt ? [page.poster].compactMap { $0 } : [])
+        if art.largeImage == requestedImage, let proxyKey { art.largeImage = proxyKey }
+        let activity = DiscordActivity(name: "Nuvio", state: page.title == nil ? nil : page.label,
+            details: String((page.title ?? page.label).prefix(128)),
+            type: DiscordActivityType.playing.rawValue,
+            statusDisplayType: DiscordStatusDisplayType.name.rawValue,
+            timestamps: DiscordTimestamps(start: pageStart, end: nil),
+            assets: art, applicationId: Self.artworkAppID)
+        showingPage = true
+        presence = DiscordPresence(activities: [activity], afk: false, since: 0, status: "online")
+        publish()
+    }
     private var playbackLease: UIBackgroundTaskIdentifier = .invalid
     private var playbackLeaseRevision = 0
 
@@ -237,6 +283,7 @@ final class NativeRPC: ObservableObject {
         }
         enabled = value
         UserDefaults.standard.set(value, forKey: "nuvio.bit-chord-rpc.enabled")
+        refreshPage()
         if value { publish() }
         else { stopSocket(); status = "Sharing disabled" }
     }
@@ -244,6 +291,7 @@ final class NativeRPC: ObservableObject {
     func setPrivateViewing(_ value: Bool) {
         privateViewing = value
         UserDefaults.standard.set(value, forKey: "nuvio.bit-chord-rpc.privateViewing")
+        refreshPage()
         if value { stopSocket(); status = "Private viewing" }
         else { publish() }
     }
@@ -255,6 +303,8 @@ final class NativeRPC: ObservableObject {
         testTask?.cancel()
         testActive = false
         stopSocket()
+        presence = nil
+        showingPage = false
         account = nil
         username = nil
         enabled = false
@@ -265,8 +315,10 @@ final class NativeRPC: ObservableObject {
 
     func sceneChanged(active: Bool) {
         foreground = active
+        if !active { refreshPage() }
         if active {
             if account == nil { restore() }
+            if presence == nil || showingPage { refreshPage(); return }
             if let socket, let presence, enabled, account?.profile == ProfileRepository.shared.activeProfileId, !privateViewing, !BitChordMenuEntryKt.isBitChordHostPrivateViewing(), !rejected {
                 let expected = revision
                 let previous = sendTask
@@ -287,6 +339,8 @@ final class NativeRPC: ObservableObject {
     func update(title: String, subtitle: String?, start: Int64?, end: Int64?, playing: Bool, artworkCandidates: [String]) {
         testTask?.cancel()
         testActive = false
+        showingPage = false
+        pageStart = nil
         let detail = subtitle?.isEmpty == false ? subtitle : nil
         let state = playing ? detail : ([detail, "Paused"].compactMap { $0 }.joined(separator: " · "))
         var selected = Self.activityArtwork(for: title, candidates: artworkCandidates)
@@ -304,16 +358,20 @@ final class NativeRPC: ObservableObject {
     }
 
     func clear() {
+        if showingPage { refreshPage(); return }
         artworkStatus = "No artwork selected"
         testTask?.cancel()
         testActive = false
         presence = nil
+        refreshPage()
+        if showingPage { return }
         stopSocket()
         if enabled && !rejected { status = "Account saved; waiting for playback" }
     }
 
     func test() {
-        guard enabled, !privateViewing, !BitChordMenuEntryKt.isBitChordHostPrivateViewing(), !rejected, !testActive, presence == nil else { return }
+        guard enabled, !privateViewing, !BitChordMenuEntryKt.isBitChordHostPrivateViewing(), !rejected, !testActive, (presence == nil || showingPage) else { return }
+        showingPage = false
         artworkStatus = "App icon selected for test"
         testActive = true
         presence = DiscordPresence(activities: [
@@ -457,7 +515,7 @@ struct NativeRPCSettings: View {
                     .fixedSize(horizontal: false, vertical: true)
                 if let username = rpc.username {
                     LabeledContent("Account", value: username)
-                    Toggle("Share viewing activity", isOn: Binding(get: { rpc.enabled }, set: rpc.setEnabled))
+                    Toggle("Share browsing and playback", isOn: Binding(get: { rpc.enabled }, set: rpc.setEnabled))
                     Button("Send test presence") { rpc.test() }.disabled(!rpc.enabled || rpc.rejected || rpc.privateViewing)
                     Button("Disconnect and forget", role: .destructive) { rpc.forget() }
                 }
@@ -487,7 +545,7 @@ struct NativeRPCSettings: View {
             }
             Section("Privacy") {
                 Toggle("Private viewing", isOn: Binding(get: { rpc.privateViewing }, set: rpc.setPrivateViewing))
-                Text("Unofficial BitChord gateway, using the same Swift transport revision as STRATA. Discord may restrict account-token clients. Only viewing activity from this app is shared; iOS may suspend connections in the background.")
+                Text("Unofficial BitChord gateway, using the same Swift transport revision as STRATA. Discord may restrict account-token clients. Browsing, opened titles and playback are shared. Search text stays private; iOS may suspend connections in the background.")
                     .font(.footnote)
             }
         }.navigationTitle("Configure RPC")

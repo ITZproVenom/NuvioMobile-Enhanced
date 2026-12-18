@@ -32,3 +32,16 @@ internal fun useNativeBitChord(): Boolean = bitChordPlaybackListener.value != nu
 internal fun notifyNativeBitChord(payload: String?) {
     bitChordPlaybackListener.value?.invoke(payload)
 }
+
+// Look up only an explicitly opened detail page. Never use search or list state.
+fun bitChordDetailPoster(route: com.nuvio.app.navigation.DetailRoute): String? {
+    if (isBitChordHostPrivateViewing() || !bitChordTitleArtworkState().enabled) return null
+    val meta = com.nuvio.app.features.details.MetaDetailsRepository.peek(route.type, route.id)
+    val imdb = listOfNotNull(meta?.imdbId, route.id).firstOrNull { it.matches(Regex("tt[0-9]{7,12}")) }
+    return meta?.poster?.takeIf { it.startsWith("https://image.tmdb.org/t/p/") }
+        ?: imdb?.let { DiscordRpcConfig.metahubPosterUrl(it) }
+        ?: meta?.poster
+}
+
+fun bitChordDetailName(route: com.nuvio.app.navigation.DetailRoute): String? =
+    com.nuvio.app.features.details.MetaDetailsRepository.peek(route.type, route.id)?.name ?: route.title

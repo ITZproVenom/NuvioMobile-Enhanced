@@ -1050,8 +1050,8 @@ final class AppNavigationCoordinator: ObservableObject {
         }
     }
     @Published private(set) var isMainContentMounted = false
-    @Published private(set) var isMainContentVisible = false
-    @Published private(set) var isAppReady = false
+    @Published private(set) var isMainContentVisible = false { didSet { refreshBrowsing() } }
+    @Published private(set) var isAppReady = false { didSet { refreshBrowsing() } }
     @Published private(set) var isTabBarVisible = true
     @Published private(set) var isNativeTabBarVisible = true
     @Published private(set) var isCompactPillHidden = true
@@ -1074,7 +1074,7 @@ final class AppNavigationCoordinator: ObservableObject {
     @Published private var localizedTabTitles: [NuvioAppTab: String] = [:]
     @Published private(set) var localizedSwitchProfileTitle = ""
     @Published private(set) var localizedAddProfileTitle = ""
-    @Published var isProfileSwitcherPresented = false
+    @Published var isProfileSwitcherPresented = false { didSet { refreshBrowsing() } }
 
     private var tabBarTransitionTask: Task<Void, Never>?
 
@@ -1140,7 +1140,51 @@ final class AppNavigationCoordinator: ObservableObject {
         }
     }
 
+    private var browsingTask: Task<Void, Never>?
+
+    private func refreshBrowsing() {
+        browsingTask?.cancel()
+        guard isAppReady, isMainContentVisible, !isProfileSwitcherPresented else {
+            NativeRPC.shared.browse(nil)
+            return
+        }
+        let tab = selectedTab
+        let stack = coordinator(for: tab).path
+        let route = stack.last?.route
+        browsingTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 450_000_000)
+            guard !Task.isCancelled else { return }
+            let rpc = NativeRPC.shared
+            if route is PlayerRoute { rpc.browse(nil); return }
+            if let detail = route as? DetailRoute {
+                for delay in [0, 1, 2, 4, 8] {
+                    if delay > 0 { try? await Task.sleep(nanoseconds: UInt64(delay) * 1_000_000_000) }
+                    guard !Task.isCancelled else { return }
+                    let title = BitChordMenuEntryKt.bitChordDetailName(route: detail)
+                    let poster = BitChordMenuEntryKt.bitChordDetailPoster(route: detail)
+                    rpc.browse("Viewing details", title: title, poster: poster)
+                    if title != nil && poster != nil { return }
+                }
+            } else if route is StreamRoute {
+                let detail = stack.dropLast().last?.route as? DetailRoute
+                let poster = detail.flatMap { BitChordMenuEntryKt.bitChordDetailPoster(route: $0) }
+                rpc.browse("Choosing a stream", title: route?.title, poster: poster)
+            } else if route is CatalogRoute {
+                rpc.browse("Browsing the catalog", title: tab == .search ? nil : route?.title)
+            } else if route is SettingsDestinationRoute || tab == .settings {
+                rpc.browse("In the settings menu")
+            } else {
+                switch tab {
+                case .library: rpc.browse("Browsing the library")
+                case .liveTv: rpc.browse("Browsing Live TV")
+                default: rpc.browse("Browsing the catalog")
+                }
+            }
+        }
+    }
+
     private func refreshSelectedTabDepth() {
+        refreshBrowsing()
         let atRoot = coordinator(for: selectedTab).path.keepsTabBar
         if isSelectedTabAtRoot != atRoot {
             isSelectedTabAtRoot = atRoot
