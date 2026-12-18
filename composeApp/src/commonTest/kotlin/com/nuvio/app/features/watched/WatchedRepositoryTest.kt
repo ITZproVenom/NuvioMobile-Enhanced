@@ -194,7 +194,6 @@ class WatchedRepositoryTest {
     @Test
     fun successfulTrackerPush_doesNotAcknowledgeFailedNuvioPush() {
         val outcome = WatchedPushOutcome(
-            nuvioSyncSucceeded = false,
             succeededTrackerProviderIds = setOf(TrackingProviderId.TRAKT),
         )
 
@@ -208,7 +207,8 @@ class WatchedRepositoryTest {
 
     @Test
     fun successfulNuvioPush_acknowledgesNuvioDirtyState() {
-        val outcome = WatchedPushOutcome(nuvioSyncSucceeded = true)
+        val pushed = watchedItem(id = "pushed", markedAtEpochMs = 1_000L)
+        val outcome = WatchedPushOutcome(nuvioPushedItems = listOf(pushed))
 
         assertTrue(
             shouldAcknowledgeNuvioWatchedPush(

@@ -49,7 +49,7 @@ internal enum class WatchedTrackerHistorySync {
 }
 
 internal data class WatchedPushOutcome(
-    val nuvioSyncSucceeded: Boolean = false,
+    val nuvioPushedItems: List<WatchedItem> = emptyList(),
     val succeededTrackerProviderIds: Set<TrackingProviderId> = emptySet(),
 )
 
@@ -80,7 +80,16 @@ internal fun watchedItemsForSource(
 internal fun shouldAcknowledgeNuvioWatchedPush(
     source: WatchProgressSource,
     outcome: WatchedPushOutcome,
-): Boolean = source.providerId == null && outcome.nuvioSyncSucceeded
+): Boolean = source.providerId == null && outcome.nuvioPushedItems.isNotEmpty()
+
+internal suspend fun pushNuvioEligibleWatchedItems(
+    items: Collection<WatchedItem>,
+    push: suspend (List<WatchedItem>) -> Unit,
+): List<WatchedItem> {
+    val eligibleItems = items.filter { it.isNuvioSyncEligible() }
+    if (eligibleItems.isNotEmpty()) push(eligibleItems)
+    return eligibleItems
+}
 
 internal fun replaceWatchedItemsForSource(
     source: WatchProgressSource,
@@ -1117,7 +1126,7 @@ object WatchedRepository {
                     recordSuccessfulPush(
                         profileId = profileId,
                         operationGeneration = operationGeneration,
-                        items = items,
+                        items = outcome.nuvioPushedItems,
                     )
                 }
             }.onFailure { e ->
@@ -1334,13 +1343,13 @@ object WatchedRepository {
     ): WatchedPushOutcome {
         val (serverItems, items) = items.partition(ServerWatched::isServerItem)
         if (trackerHistorySync == WatchedTrackerHistorySync.Mirror) ServerWatched.apply(serverItems, played = true)
-        if (items.isEmpty()) return WatchedPushOutcome(nuvioSyncSucceeded = true)
-        var nuvioSyncSucceeded = false
+        if (items.isEmpty()) return WatchedPushOutcome()
+        var nuvioPushedItems = emptyList<WatchedItem>()
         val succeededTrackerProviderIds = linkedSetOf<TrackingProviderId>()
         try {
-            val nuvioItems = items.filter { it.isNuvioSyncEligible() }
-            if (nuvioItems.isNotEmpty()) syncAdapter.push(profileId = profileId, items = nuvioItems)
-            nuvioSyncSucceeded = true
+            nuvioPushedItems = pushNuvioEligibleWatchedItems(items) { eligibleItems ->
+                syncAdapter.push(profileId = profileId, items = eligibleItems)
+            }
         } catch (error: CancellationException) {
             throw error
         } catch (error: Throwable) {
@@ -1360,7 +1369,7 @@ object WatchedRepository {
             }
         }
         return WatchedPushOutcome(
-            nuvioSyncSucceeded = nuvioSyncSucceeded,
+            nuvioPushedItems = nuvioPushedItems,
             succeededTrackerProviderIds = succeededTrackerProviderIds,
         )
     }
