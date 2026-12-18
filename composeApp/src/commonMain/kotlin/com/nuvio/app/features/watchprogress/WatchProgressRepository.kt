@@ -72,7 +72,6 @@ private data class RemoteMetadataResolutionResult(
  * write lands so a reload never observes an older file than the state we already have.
  */
 private data class PendingWatchProgressPayload(
-    val sequence: Long = 0L,
     val entries: List<WatchProgressEntry>,
     val lastSuccessfulPushEpochMs: Long,
     val deltaCursorEventId: Long,
@@ -272,9 +271,7 @@ object WatchProgressRepository {
     private val metadataEnrichmentLock = SynchronizedObject()
     private val metadataEnrichmentAttempts = mutableMapOf<String, Int>()
     private val persistLock = SynchronizedObject()
-    private var persistSequence = 0L
-    private var persistedSequence = 0L
-    private val pendingPersists = mutableMapOf<Int, PendingWatchProgressPayload>()
+    private val pendingPersists = WatchProgressWriteQueue<PendingWatchProgressPayload>()
     private val payloadPreload = ProfilePreload<StoredWatchProgressPayload>()
     private val providerMetadataOverlay = ProviderProgressMetadataOverlay()
     private val nuvioPullMutex = Mutex()
@@ -324,7 +321,7 @@ object WatchProgressRepository {
     }
 
     suspend fun preload(profileId: Int) {
-        if (synchronized(persistLock) { pendingPersists[profileId] } != null) return
+        if (synchronized(persistLock) { pendingPersists.latest(profileId) } != null) return
         val payload = withContext(Dispatchers.Default) { readStoredPayload(profileId) } ?: return
         payloadPreload.put(profileId, payload)
     }
@@ -346,7 +343,6 @@ object WatchProgressRepository {
         // Fork: drop persists still queued so nothing is written back after the local state is cleared.
         synchronized(persistLock) {
             pendingPersists.clear()
-            persistedSequence = persistSequence
         }
         val previousAccountJob = synchronized(accountScopeLock) {
             accountScopeJob.also {
@@ -387,7 +383,7 @@ object WatchProgressRepository {
         clearLocalEntries()
         clearMetadataEnrichmentAttempts()
 
-        val pending = synchronized(persistLock) { pendingPersists[profileId] }
+        val pending = synchronized(persistLock) { pendingPersists.latest(profileId) }
         val storedPayload = if (pending == null) preloaded ?: readStoredPayload(profileId) else null
         if (pending != null) {
             // A persist is still in flight: its snapshot is newer than the stored file.
@@ -1553,26 +1549,20 @@ object WatchProgressRepository {
             deltaInitialized = deltaInitialized,
             dirtyProgressKeys = dirtyProgressKeysSnapshot(),
         )
-        val pending = synchronized(persistLock) {
-            persistSequence += 1
-            snapshot.copy(sequence = persistSequence).also { pendingPersists[profileId] = it }
-        }
+        val pending = synchronized(persistLock) { pendingPersists.enqueue(profileId, snapshot) }
         // The JSON encode and the SharedPreferences write run off the caller's dispatcher:
         // the player persists progress ticks from the main thread.
         syncScope.launch {
             val payload = WatchProgressCodec.encodePayload(
-                entries = pending.entries,
-                lastSuccessfulPushEpochMs = pending.lastSuccessfulPushEpochMs,
-                deltaCursorEventId = pending.deltaCursorEventId,
-                deltaInitialized = pending.deltaInitialized,
-                dirtyProgressKeys = pending.dirtyProgressKeys,
+                entries = pending.payload.entries,
+                lastSuccessfulPushEpochMs = pending.payload.lastSuccessfulPushEpochMs,
+                deltaCursorEventId = pending.payload.deltaCursorEventId,
+                deltaInitialized = pending.payload.deltaInitialized,
+                dirtyProgressKeys = pending.payload.dirtyProgressKeys,
             )
             synchronized(persistLock) {
-                if (pending.sequence <= persistedSequence) return@synchronized
-                persistedSequence = pending.sequence
-                WatchProgressStorage.savePayload(profileId, payload)
-                if (pendingPersists[profileId]?.sequence == pending.sequence) {
-                    pendingPersists.remove(profileId)
+                pendingPersists.commitIfLatest(profileId, pending) {
+                    WatchProgressStorage.savePayload(profileId, payload)
                 }
             }
         }
@@ -1584,9 +1574,7 @@ object WatchProgressRepository {
      */
     fun flushPendingWrites() {
         synchronized(persistLock) {
-            pendingPersists.entries.sortedBy { it.value.sequence }.forEach { (profileId, pending) ->
-                if (pending.sequence <= persistedSequence) return@forEach
-                persistedSequence = pending.sequence
+            pendingPersists.flush { profileId, pending ->
                 WatchProgressStorage.savePayload(
                     profileId,
                     WatchProgressCodec.encodePayload(
@@ -1598,7 +1586,6 @@ object WatchProgressRepository {
                     ),
                 )
             }
-            pendingPersists.clear()
         }
     }
 
