@@ -8,14 +8,14 @@ source = Path("iosApp/iosApp/BitChord/NativeRPC.swift").read_text()
 payload = Path("iosApp/iosApp/BitChord/DiscordGatewayPayloads.swift").read_text()
 bridge = Path("composeApp/src/commonMain/kotlin/com/nuvio/app/features/discord/DiscordRpcRepository.kt").read_text()
 host = Path("iosApp/iosApp/BitChord/NuvioBitChordHost.swift").read_text()
-region_start = source.index("    private static let brandAssets")
+region_start = source.index("    static let artworkAppID")
 region_end = source.index("    @Published private(set) var artworkStatus", region_start)
 resolver = source[region_start:region_end].replace(
     "private static func activityArtwork", "static func activityArtwork", 1
 )
 
 # These are wiring checks, not live-network or device privacy tests.
-assert "let selected = Self.activityArtwork(for: title, candidates: artworkCandidates)" in source and "assets: selected" in source
+assert "var selected = Self.activityArtwork(for: title, candidates: artworkCandidates)" in source and "assets: selected" in source
 assert "assets: Self.brandAssets" in source
 bridge_start = bridge.index("    fun updatePlayback(info: DiscordPlaybackInfo)")
 assert bridge.index("isBitChordHostPrivateViewing()", bridge_start) < bridge.index('put("artworkCandidates"', bridge_start)
@@ -59,11 +59,23 @@ precondition(assets(rejected + [movie]).largeImage == movie)
 precondition(assets([imdb]).largeImage == imdb)
 precondition(assets([caseVariant]).largeImage == caseVariant)
 precondition(assets([]) == fallback)
-let activity = DiscordActivity(name: "Nuvio", assets: assets([series]))
+let response = try JSONSerialization.data(withJSONObject: [["external_asset_path": "external/abc/https/image.tmdb.org/t/p/w500/art.jpg"]])
+let key = ArtworkFixture.mediaKey(response)
+precondition(key == "mp:external/abc/https/image.tmdb.org/t/p/w500/art.jpg")
+precondition(ArtworkFixture.mediaKey(Data("[]".utf8)) == nil)
+var selected = assets([series])
+selected.largeImage = key
+let activity = DiscordActivity(name: "Nuvio", assets: selected, applicationId: ArtworkFixture.artworkAppID)
 let object = try JSONSerialization.jsonObject(with: JSONEncoder().encode(activity)) as! [String: Any]
 let jsonAssets = object["assets"] as! [String: String]
-precondition(jsonAssets["large_image"] == series && jsonAssets["large_text"] == "Title")
-precondition(object["application_id"] == nil)
+precondition(jsonAssets["large_image"] == key && jsonAssets["large_text"] == "Title")
+precondition(object["application_id"] as? String == ArtworkFixture.artworkAppID)
+let frame = try DiscordGatewayFrames.presenceUpdate(DiscordPresence(activities: [activity]))
+let wire = try JSONSerialization.jsonObject(with: Data(frame.utf8)) as! [String: Any]
+let body = wire["d"] as! [String: Any]
+let first = (body["activities"] as! [[String:Any]])[0]
+precondition((first["assets"] as! [String:String])["large_image"] == key)
+precondition(first["application_id"] as? String == ArtworkFixture.artworkAppID)
 print("Offline native activity artwork checks passed.")
 """
 with tempfile.TemporaryDirectory() as directory:

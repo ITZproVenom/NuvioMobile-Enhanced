@@ -2,7 +2,7 @@ name: Build BitChord RPC Reliability IPA
 
 on:
   push:
-    branches: [bitchord-rpc-reliability, ios-strata-bit-chord-menu, ios-rpc-icon-qa, ios-rpc-art-xcode26-qa, qa/rpc-title-art-7661a2df]
+    branches: [bitchord-rpc-reliability, ios-strata-bit-chord-menu, ios-rpc-icon-qa, ios-rpc-art-xcode26-qa, qa/rpc-media-e17912c7]
   pull_request:
     branches: [enhanced]
     paths:
@@ -23,8 +23,8 @@ jobs:
     # The branch push builds the IPA; PR synchronization cancels older PR packaging runs without duplicating compilation.
     if: github.event_name != 'pull_request'
     name: Build unsigned full Debug IPA
-    runs-on: ${{ (github.ref_name == 'ios-rpc-art-xcode26-qa' || github.ref_name == 'qa/rpc-title-art-7661a2df') && 'macos-26-intel' || 'xcode-27' }}
-    timeout-minutes: ${{ (github.ref_name == 'ios-rpc-art-xcode26-qa' || github.ref_name == 'qa/rpc-title-art-7661a2df') && 120 || 60 }}
+    runs-on: ${{ (github.ref_name == 'ios-rpc-art-xcode26-qa' || github.ref_name == 'qa/rpc-media-e17912c7') && 'macos-26-intel' || 'xcode-27' }}
+    timeout-minutes: ${{ (github.ref_name == 'ios-rpc-art-xcode26-qa' || github.ref_name == 'qa/rpc-media-e17912c7') && 120 || 60 }}
     env:
       GRADLE_OPTS: -Dfile.encoding=UTF-8
       IOS_CONFIGURATION: Debug
@@ -38,7 +38,7 @@ jobs:
       - name: Check out source
         uses: actions/checkout@v6
         with:
-          fetch-depth: ${{ github.ref_name == 'qa/rpc-title-art-7661a2df' && 3 || (github.ref_name == 'ios-rpc-art-xcode26-qa' && 2 || 1) }}
+          fetch-depth: ${{ github.ref_name == 'qa/rpc-media-e17912c7' && 3 || (github.ref_name == 'ios-rpc-art-xcode26-qa' && 2 || 1) }}
 
       - name: Check isolated artwork lineage and select Xcode 26.4.1
         if: github.ref_name == 'ios-rpc-art-xcode26-qa'
@@ -61,13 +61,13 @@ jobs:
           df -h "$RUNNER_TEMP"
 
       - name: Check isolated episode artwork lineage and select Xcode 26.4.1
-        if: github.ref_name == 'qa/rpc-title-art-7661a2df'
+        if: github.ref_name == 'qa/rpc-media-e17912c7'
         run: |
           set -euo pipefail
-          base='7661a2df82e20874be0c0ff74f1cd6df61168880'
+          base='e17912c7c79b8a3a4b46df75b2d34f6e64c66549'
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           test "$(git rev-parse HEAD^)" = "$base"
-          expected="$(printf '%s\n' '.github/workflows/rpc-token-ipa.yml' 'composeApp/src/androidMain/kotlin/com/nuvio/app/features/discord/DiscordRpcStorage.android.kt' 'composeApp/src/commonMain/kotlin/com/nuvio/app/features/discord/DiscordRpcRepository.kt' 'composeApp/src/commonMain/kotlin/com/nuvio/app/features/discord/DiscordRpcStorage.kt' 'composeApp/src/commonMain/kotlin/com/nuvio/app/features/discord/NativeTitleArtworkPreference.kt' 'composeApp/src/commonTest/kotlin/com/nuvio/app/features/discord/NativeTitleArtworkPreferenceTest.kt' 'composeApp/src/iosMain/kotlin/com/nuvio/app/features/discord/DiscordRpcStorage.ios.kt' 'iosApp/iosApp/BitChord/NativeRPC.swift' 'scripts/test-native-rpc-artwork.py')"
+          expected="$(printf '%s\n' '.github/workflows/rpc-token-ipa.yml' 'iosApp/iosApp/BitChord/NativeRPC.swift' 'scripts/test-native-rpc-artwork.py')"
           test "$(git diff --name-only "$base" HEAD)" = "$expected"
           test "$(uname -m)" = 'x86_64'
           export DEVELOPER_DIR='/Applications/Xcode_26.4.1.app/Contents/Developer'
@@ -103,7 +103,7 @@ jobs:
           xcrun --sdk iphoneos --show-sdk-version
 
       - name: Verify native artwork offline
-        if: github.ref_name == 'ios-rpc-icon-qa' || github.ref_name == 'ios-rpc-art-xcode26-qa' || github.ref_name == 'qa/rpc-title-art-7661a2df'
+        if: github.ref_name == 'ios-rpc-icon-qa' || github.ref_name == 'ios-rpc-art-xcode26-qa' || github.ref_name == 'qa/rpc-media-e17912c7'
         run: python3 scripts/test-native-rpc-artwork.py
 
       - name: Restore upstream public client configuration

@@ -4,6 +4,14 @@ import Security
 import SwiftUI
 import UIKit
 
+private final class ArtworkNoRedirect: NSObject, URLSessionTaskDelegate {
+    nonisolated func urlSession(_ session: URLSession, task: URLSessionTask,
+        willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest,
+        completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
+        completionHandler(nil)
+    }
+}
+
 private struct RPCAccount: Codable {
     let credential: String
     let username: String
@@ -58,6 +66,16 @@ private enum RPCVault {
 @MainActor
 final class NativeRPC: ObservableObject {
     static let shared = NativeRPC()
+    // Same application as DiscordRpcConfig.APPLICATION_ID.
+    static let artworkAppID = "962990036020756480"
+    static func mediaKey(_ data: Data) -> String? {
+        guard let list = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]],
+              let path = list.first?["external_asset_path"] as? String,
+              path.hasPrefix("external/"), path.utf8.count <= 253,
+              !path.contains(".."), !path.contains("?"), !path.contains("#"),
+              path.unicodeScalars.allSatisfy({ $0.value > 32 && $0.value < 127 }) else { return nil }
+        return "mp:" + path
+    }
     private static let brandAssets = DiscordAssets(
         largeImage: "https://raw.githubusercontent.com/ITZproVenom/NuvioMobile-Enhanced/e9e7333540665154cc41087df1ae25e8e8f4b744/iosApp/iosApp/Assets.xcassets/AppIcon.appiconset/app-icon-1024.png",
         largeText: "Nuvio"
@@ -77,6 +95,51 @@ final class NativeRPC: ObservableObject {
         return DiscordAssets(largeImage: image, largeText: String(title.prefix(128)))
     }
     @Published private(set) var artworkStatus = "No artwork selected"
+    private var requestedImage: String?
+    private var proxyKey: String?
+    private var imageTask: Task<Void, Never>?
+    private var retryAfter = Date.distantPast
+
+    private func resolveImage(_ source: String, account: RPCAccount) {
+        if source == requestedImage && (proxyKey != nil || imageTask != nil || Date() < retryAfter) { return }
+        imageTask?.cancel()
+        requestedImage = source
+        proxyKey = nil
+        let expected = revision
+        artworkStatus = "Requesting artwork from Discord"
+        imageTask = Task { [weak self] in
+            guard let self, !Task.isCancelled, expected == revision, enabled, !privateViewing,
+                  !BitChordMenuEntryKt.isBitChordHostPrivateViewing(),
+                  account.profile == ProfileRepository.shared.activeProfileId,
+                  let endpoint = URL(string: "https://discord.com/api/v10/applications/\(Self.artworkAppID)/external-assets") else { return }
+            var request = URLRequest(url: endpoint, timeoutInterval: 12)
+            request.httpMethod = "POST"
+            request.setValue(account.credential, forHTTPHeaderField: "Authorization")
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.httpBody = try? JSONEncoder().encode(["urls": [source]])
+            let session = URLSession(configuration: .ephemeral, delegate: ArtworkNoRedirect(), delegateQueue: nil)
+            defer { session.invalidateAndCancel() }
+            let response = try? await session.data(for: request)
+            guard !Task.isCancelled, revision == expected, requestedImage == source else { return }
+            imageTask = nil
+            guard enabled, !privateViewing, !BitChordMenuEntryKt.isBitChordHostPrivateViewing(),
+                  account.profile == ProfileRepository.shared.activeProfileId else { return }
+            let code = (response?.1 as? HTTPURLResponse)?.statusCode ?? 0
+            guard (200...299).contains(code), let data = response?.0,
+                  let key = Self.mediaKey(data) else {
+                retryAfter = Date().addingTimeInterval(code == 429 ? 300 : 90)
+                artworkStatus = code == 0 ? "Artwork request unavailable" : "No Discord image reference (HTTP \(code))"
+                return
+            }
+            proxyKey = key
+            artworkStatus = "Discord image reference received"
+            guard var current = self.presence, current.activities?[0]?.assets?.largeImage == source else { return }
+            current.activities?[0]?.assets?.largeImage = key
+            self.presence = current
+            publish(allowBackgroundPlaybackUpdate: true)
+        }
+    }
+
     @Published private(set) var username: String?
     @Published private(set) var status = "Disconnected"
     @Published private(set) var enabled = false
@@ -226,17 +289,14 @@ final class NativeRPC: ObservableObject {
         testActive = false
         let detail = subtitle?.isEmpty == false ? subtitle : nil
         let state = playing ? detail : ([detail, "Paused"].compactMap { $0 }.joined(separator: " · "))
-        let selected = Self.activityArtwork(for: title, candidates: artworkCandidates)
-        let label = selected != Self.brandAssets ? "Title image selected" :
-            (artworkCandidates.isEmpty ? "App icon selected · no title image supplied" :
-                "App icon selected · title image failed URL checks")
-        if artworkStatus != label { artworkStatus = label }
+        var selected = Self.activityArtwork(for: title, candidates: artworkCandidates)
+        if selected.largeImage == requestedImage, let proxyKey { selected.largeImage = proxyKey }
         let activity = DiscordActivity(
             name: "Nuvio", state: state, details: String(title.prefix(128)),
             type: DiscordActivityType.playing.rawValue,
             statusDisplayType: DiscordStatusDisplayType.name.rawValue,
             timestamps: playing ? DiscordTimestamps(start: start, end: end) : nil,
-            assets: selected
+            assets: selected, applicationId: Self.artworkAppID
         )
         let next = DiscordPresence(activities: [activity], afk: false, since: 0, status: "online")
         presence = next
@@ -261,7 +321,7 @@ final class NativeRPC: ObservableObject {
                             type: DiscordActivityType.playing.rawValue,
                             statusDisplayType: DiscordStatusDisplayType.name.rawValue,
                             timestamps: DiscordTimestamps(start: Int64(Date().timeIntervalSince1970 * 1000)),
-                            assets: Self.brandAssets)
+                            assets: Self.brandAssets, applicationId: Self.artworkAppID)
         ], afk: false, since: 0, status: "online")
         publish()
         testTask = Task {
@@ -277,6 +337,10 @@ final class NativeRPC: ObservableObject {
         let backgroundUpdate = !foreground
         // Only real playback callbacks may update an existing session while away.
         guard !backgroundUpdate || (allowBackgroundPlaybackUpdate && socket != nil) else { return }
+        if let image = presence.activities?.first.flatMap({ $0 })?.assets?.largeImage,
+           image.hasPrefix("https://") {
+            resolveImage(image, account: account)
+        }
         guard presence != lastSent || socket == nil else { return }
         if socket == nil {
             let next = DiscordGatewaySocket(token: account.credential)
@@ -353,6 +417,11 @@ final class NativeRPC: ObservableObject {
     }
 
     private func stopSocket() {
+        imageTask?.cancel()
+        imageTask = nil
+        requestedImage = nil
+        proxyKey = nil
+        retryAfter = .distantPast
         revision += 1
         let previous = sendTask
         previous?.cancel()
