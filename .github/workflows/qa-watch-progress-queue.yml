@@ -1,0 +1,81 @@
+name: QA watch progress queue
+
+on:
+  push:
+    branches:
+      - qa/history-4280344d
+    paths:
+      - .github/workflows/qa-watch-progress-queue.yml
+
+permissions:
+  contents: read
+
+jobs:
+  host-test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    env:
+      SOURCE_SHA: 8abf91544e6a10866dbfa6a647fa63d580655e3f
+      WORKFLOW_PATH: .github/workflows/qa-watch-progress-queue.yml
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Verify isolated workflow-only child
+        run: |
+          test "$GITHUB_REF" = "refs/heads/qa/history-4280344d"
+          test "$(git rev-parse HEAD^)" = "$SOURCE_SHA"
+          test "$(git diff --name-only HEAD^ HEAD)" = "$WORKFLOW_PATH"
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Prepare public Android SDK and blank local configuration
+        run: |
+          manager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          test -x "$manager"
+          if [[ ! -f "$ANDROID_HOME/platforms/android-37.1/android.jar" ||
+                ! -x "$ANDROID_HOME/build-tools/36.0.0/d8" ]]; then
+            "$manager" --install 'platforms;android-37.1' 'build-tools;36.0.0'
+          fi
+          test -f "$ANDROID_HOME/platforms/android-37.1/android.jar"
+          test -x "$ANDROID_HOME/build-tools/36.0.0/d8"
+          touch local.properties
+
+      - name: Run only the production queue fixtures
+        run: |
+          ./gradlew :composeApp:testAndroidHostTest \
+            -Pnuvio.android.distribution=playstore \
+            -Pnuvio.ios.distribution=appstore \
+            -Pkotlin.compiler.execution.strategy=in-process \
+            '-Dorg.gradle.jvmargs=-Xmx6g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8' \
+            --no-daemon --max-workers=2 --console=plain \
+            --tests 'com.nuvio.app.features.watchprogress.WatchProgressWriteQueueTest'
+
+      - name: Require all four queue fixtures in Gradle's results
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          from xml.etree import ElementTree
+          cls = "com.nuvio.app.features.watchprogress.WatchProgressWriteQueueTest"
+          expected = {
+              "latestSameProfileSupersedesOlderEncoding",
+              "distinctProfilesCanFinishInReverseOrder",
+              "flushingOlderProfileAfterDifferentCompletionDoesNotDropItsWrite",
+              "resetInvalidatesOldJobsEvenWhenProfileIdIsReused",
+          }
+          reports = list(Path("composeApp/build/test-results").rglob("TEST-" + cls + ".xml"))
+          assert len(reports) == 1, f"Expected exactly one queue report, got {len(reports)}"
+          cases = ElementTree.parse(reports[0]).findall(".//testcase")
+          assert len(cases) == 4 and {case.get("name") for case in cases} == expected
+          for case in cases:
+              assert all(case.find(tag) is None for tag in ("failure", "error", "skipped")), case.get("name")
+          print("All four production watch-progress queue tests passed.")
+          PY
