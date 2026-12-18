@@ -28,6 +28,9 @@ internal actual object DiscordRpcStorage {
     actual fun loadSettingsPayload(): String? =
         preferences?.getString(settingsKey, null)
 
+    actual fun loadSettingsPayloadForNativeArtwork(): String? =
+        runCatching { loadSettingsPayload() }.getOrElse { "null" }
+
     actual fun saveSettingsPayload(payload: String) {
         preferences
             ?.edit()

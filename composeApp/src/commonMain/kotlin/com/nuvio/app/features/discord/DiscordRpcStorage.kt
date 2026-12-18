@@ -2,6 +2,7 @@ package com.nuvio.app.features.discord
 
 internal expect object DiscordRpcStorage {
     fun loadSettingsPayload(): String?
+    fun loadSettingsPayloadForNativeArtwork(): String?
     fun saveSettingsPayload(payload: String)
     fun loadUserPayload(): String?
     fun saveUserPayload(payload: String?)

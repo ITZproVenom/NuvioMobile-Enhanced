@@ -9,17 +9,17 @@ payload = Path("iosApp/iosApp/BitChord/DiscordGatewayPayloads.swift").read_text(
 bridge = Path("composeApp/src/commonMain/kotlin/com/nuvio/app/features/discord/DiscordRpcRepository.kt").read_text()
 host = Path("iosApp/iosApp/BitChord/NuvioBitChordHost.swift").read_text()
 region_start = source.index("    private static let brandAssets")
-region_end = source.index("    @Published private(set) var username", region_start)
+region_end = source.index("    @Published private(set) var artworkStatus", region_start)
 resolver = source[region_start:region_end].replace(
     "private static func activityArtwork", "static func activityArtwork", 1
 )
 
 # These are wiring checks, not live-network or device privacy tests.
-assert "assets: Self.activityArtwork(for: title, candidates: artworkCandidates)" in source
+assert "let selected = Self.activityArtwork(for: title, candidates: artworkCandidates)" in source and "assets: selected" in source
 assert "assets: Self.brandAssets" in source
 bridge_start = bridge.index("    fun updatePlayback(info: DiscordPlaybackInfo)")
 assert bridge.index("isBitChordHostPrivateViewing()", bridge_start) < bridge.index('put("artworkCandidates"', bridge_start)
-assert 'info.nativeArtworkCandidates.isNotEmpty() && nativeArtworkEnabled()' in bridge
+assert 'if (bitChordTitleArtworkState().enabled)' in bridge
 assert "item.artworkCandidates ?? []" in host
 assert host.index("guard !BitChordMenuEntryKt.isBitChordHostPrivateViewing()") < host.index("NativeRPC.shared.update(")
 

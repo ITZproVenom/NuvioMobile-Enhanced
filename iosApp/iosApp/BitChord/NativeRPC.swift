@@ -76,6 +76,7 @@ final class NativeRPC: ObservableObject {
         }) else { return brandAssets }
         return DiscordAssets(largeImage: image, largeText: String(title.prefix(128)))
     }
+    @Published private(set) var artworkStatus = "No artwork selected"
     @Published private(set) var username: String?
     @Published private(set) var status = "Disconnected"
     @Published private(set) var enabled = false
@@ -225,12 +226,17 @@ final class NativeRPC: ObservableObject {
         testActive = false
         let detail = subtitle?.isEmpty == false ? subtitle : nil
         let state = playing ? detail : ([detail, "Paused"].compactMap { $0 }.joined(separator: " · "))
+        let selected = Self.activityArtwork(for: title, candidates: artworkCandidates)
+        let label = selected != Self.brandAssets ? "Title image selected" :
+            (artworkCandidates.isEmpty ? "App icon selected · no title image supplied" :
+                "App icon selected · title image failed URL checks")
+        if artworkStatus != label { artworkStatus = label }
         let activity = DiscordActivity(
             name: "Nuvio", state: state, details: String(title.prefix(128)),
             type: DiscordActivityType.playing.rawValue,
             statusDisplayType: DiscordStatusDisplayType.name.rawValue,
             timestamps: playing ? DiscordTimestamps(start: start, end: end) : nil,
-            assets: Self.activityArtwork(for: title, candidates: artworkCandidates)
+            assets: selected
         )
         let next = DiscordPresence(activities: [activity], afk: false, since: 0, status: "online")
         presence = next
@@ -238,6 +244,7 @@ final class NativeRPC: ObservableObject {
     }
 
     func clear() {
+        artworkStatus = "No artwork selected"
         testTask?.cancel()
         testActive = false
         presence = nil
@@ -247,6 +254,7 @@ final class NativeRPC: ObservableObject {
 
     func test() {
         guard enabled, !privateViewing, !BitChordMenuEntryKt.isBitChordHostPrivateViewing(), !rejected, !testActive, presence == nil else { return }
+        artworkStatus = "App icon selected for test"
         testActive = true
         presence = DiscordPresence(activities: [
             DiscordActivity(name: "Nuvio", details: "Native Nuvio RPC test",
@@ -369,11 +377,13 @@ struct NativeRPCSettings: View {
     @ObservedObject var rpc = NativeRPC.shared
     @State private var credential = ""
     @State private var consent = false
+    @State private var titleArtwork: BitChordTitleArtworkState?
 
     var body: some View {
         Form {
             Section("Connection") {
                 Text(rpc.status)
+                Text(rpc.artworkStatus).font(.footnote)
                     .lineLimit(nil)
                     .fixedSize(horizontal: false, vertical: true)
                 if let username = rpc.username {
@@ -391,12 +401,28 @@ struct NativeRPCSettings: View {
                     rpc.connect(submitted)
                 }.disabled(!consent || credential.isEmpty || rpc.validating)
             }
+            Section {
+                Toggle("Show title artwork", isOn: Binding(
+                    get: { titleArtwork?.enabled == true },
+                    set: { titleArtwork = NativeTitleArtworkPreferenceKt.setBitChordTitleArtworkEnabled(enabled: $0) }
+                ))
+                .disabled(titleArtwork?.canChange != true)
+            } header: {
+                Text("Artwork")
+            } footer: {
+                if titleArtwork?.canChange == false {
+                    Text("Title artwork settings are unavailable.")
+                } else {
+                    Text("Include movie or episode artwork when sharing. Turn this off to use the Nuvio logo instead. Applies on the next playback update.")
+                }
+            }
             Section("Privacy") {
                 Toggle("Private viewing", isOn: Binding(get: { rpc.privateViewing }, set: rpc.setPrivateViewing))
                 Text("Unofficial BitChord gateway, using the same Swift transport revision as STRATA. Discord may restrict account-token clients. Only viewing activity from this app is shared; iOS may suspend connections in the background.")
                     .font(.footnote)
             }
         }.navigationTitle("Configure RPC")
+        .onAppear { titleArtwork = NativeTitleArtworkPreferenceKt.bitChordTitleArtworkState() }
         .onDisappear { credential = "" }
     }
 }

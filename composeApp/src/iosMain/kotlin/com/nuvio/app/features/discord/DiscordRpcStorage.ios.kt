@@ -20,6 +20,12 @@ internal actual object DiscordRpcStorage {
     actual fun loadSettingsPayload(): String? =
         NSUserDefaults.standardUserDefaults.stringForKey(settingsKey)
 
+    actual fun loadSettingsPayloadForNativeArtwork(): String? {
+        val stored = NSUserDefaults.standardUserDefaults.objectForKey(settingsKey) ?: return null
+        // Distinguish malformed non-string storage from an absent first-run preference.
+        return stored as? String ?: "null"
+    }
+
     actual fun saveSettingsPayload(payload: String) {
         NSUserDefaults.standardUserDefaults.setObject(payload, forKey = settingsKey)
     }

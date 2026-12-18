@@ -304,12 +304,6 @@ internal object DiscordRpcRepository {
         }
     }
 
-    private fun nativeArtworkEnabled(): Boolean =
-        DiscordRpcStorage.loadSettingsPayload()?.let { payload ->
-            // Read the display preference only; the separate native session is unchanged.
-            runCatching { json.decodeFromString<DiscordRpcSettings>(payload).showPoster }.getOrDefault(false)
-        } ?: true
-
     fun updatePlayback(info: DiscordPlaybackInfo) {
         if (useNativeBitChord()) {
             if (isBitChordHostPrivateViewing() || info.isTest || info.isLoading || info.title.isBlank()) {
@@ -319,8 +313,12 @@ internal object DiscordRpcRepository {
             val payload = buildJsonObject {
                 put("title", info.title)
                 info.subtitle?.let { put("subtitle", it) }
-                if (info.nativeArtworkCandidates.isNotEmpty() && nativeArtworkEnabled()) {
-                    put("artworkCandidates", JsonArray(info.nativeArtworkCandidates.map { JsonPrimitive(it) }))
+                if (bitChordTitleArtworkState().enabled) {
+                    val candidates = (info.nativeArtworkCandidates + listOfNotNull(info.artworkUrl))
+                        .map { it.trim() }
+                        .filter { it.isNotEmpty() && it.length <= 200 }
+                        .distinct()
+                    put("artworkCandidates", JsonArray(candidates.map { JsonPrimitive(it) }))
                 }
                 put("playing", info.isPlaying)
                 put("live", info.isLive)
