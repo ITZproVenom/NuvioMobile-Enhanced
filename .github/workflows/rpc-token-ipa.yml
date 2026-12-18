@@ -2,7 +2,7 @@ name: Build BitChord RPC Reliability IPA
 
 on:
   push:
-    branches: [bitchord-rpc-reliability, ios-strata-bit-chord-menu, ios-rpc-icon-qa, ios-rpc-art-xcode26-qa]
+    branches: [bitchord-rpc-reliability, ios-strata-bit-chord-menu, ios-rpc-icon-qa, ios-rpc-art-xcode26-qa, qa/rpc-episode-art-4c01181c]
   pull_request:
     branches: [enhanced]
     paths:
@@ -23,8 +23,8 @@ jobs:
     # The branch push builds the IPA; PR synchronization cancels older PR packaging runs without duplicating compilation.
     if: github.event_name != 'pull_request'
     name: Build unsigned full Debug IPA
-    runs-on: ${{ github.ref_name == 'ios-rpc-art-xcode26-qa' && 'macos-26-intel' || 'xcode-27' }}
-    timeout-minutes: ${{ github.ref_name == 'ios-rpc-art-xcode26-qa' && 120 || 60 }}
+    runs-on: ${{ (github.ref_name == 'ios-rpc-art-xcode26-qa' || github.ref_name == 'qa/rpc-episode-art-4c01181c') && 'macos-26-intel' || 'xcode-27' }}
+    timeout-minutes: ${{ (github.ref_name == 'ios-rpc-art-xcode26-qa' || github.ref_name == 'qa/rpc-episode-art-4c01181c') && 120 || 60 }}
     env:
       GRADLE_OPTS: -Dfile.encoding=UTF-8
       IOS_CONFIGURATION: Debug
@@ -38,7 +38,7 @@ jobs:
       - name: Check out source
         uses: actions/checkout@v6
         with:
-          fetch-depth: ${{ github.ref_name == 'ios-rpc-art-xcode26-qa' && 2 || 1 }}
+          fetch-depth: ${{ github.ref_name == 'qa/rpc-episode-art-4c01181c' && 3 || (github.ref_name == 'ios-rpc-art-xcode26-qa' && 2 || 1) }}
 
       - name: Check isolated artwork lineage and select Xcode 26.4.1
         if: github.ref_name == 'ios-rpc-art-xcode26-qa'
@@ -47,6 +47,30 @@ jobs:
           base='4280344d7aef67d214e70d12dff6093c658b0523'
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           test "$(git rev-parse HEAD^)" = "$base"
+          expected="$(printf '%s\n' '.github/workflows/rpc-token-ipa.yml')"
+          test "$(git diff --name-only "$base" HEAD)" = "$expected"
+          test "$(uname -m)" = 'x86_64'
+          export DEVELOPER_DIR='/Applications/Xcode_26.4.1.app/Contents/Developer'
+          test -d "$DEVELOPER_DIR"
+          xcodebuild -version | grep -Fx 'Xcode 26.4.1'
+          xcodebuild -version | grep -Fx 'Build version 17E202'
+          test "$(xcrun --sdk iphoneos --show-sdk-version)" = '26.4'
+          config="$RUNNER_TEMP/nuvio-xcode26-qa.xcconfig"
+          printf '%s\n' 'OTHER_SWIFT_FLAGS = $(inherited) -D NUVIO_DISABLE_IOS_27_1_LAYOUT' > "$config"
+          printf 'DEVELOPER_DIR=%s\nXCODE_XCCONFIG_FILE=%s\n' "$DEVELOPER_DIR" "$config" >> "$GITHUB_ENV"
+          df -h "$RUNNER_TEMP"
+
+      - name: Check isolated episode artwork lineage and select Xcode 26.4.1
+        if: github.ref_name == 'qa/rpc-episode-art-4c01181c'
+        run: |
+          set -euo pipefail
+          base='8e002d97a7d8849fb3b9b3903a9d93f0a5da5796'
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-parse HEAD^)" = "$base"
+          artwork_parent='4c01181c13659036003de6b5ddd7d6b09a674633'
+          test "$(git rev-parse "$base^")" = "$artwork_parent"
+          expected_source="$(printf '%s\n' 'composeApp/src/commonMain/kotlin/com/nuvio/app/features/player/NativeEpisodeArtwork.kt' 'composeApp/src/commonMain/kotlin/com/nuvio/app/features/player/PlayerScreenRuntimeDiscord.kt' 'composeApp/src/commonTest/kotlin/com/nuvio/app/features/player/NativeEpisodeArtworkTest.kt')"
+          test "$(git diff --name-only "$artwork_parent" "$base")" = "$expected_source"
           expected="$(printf '%s\n' '.github/workflows/rpc-token-ipa.yml')"
           test "$(git diff --name-only "$base" HEAD)" = "$expected"
           test "$(uname -m)" = 'x86_64'
@@ -83,7 +107,7 @@ jobs:
           xcrun --sdk iphoneos --show-sdk-version
 
       - name: Verify native artwork offline
-        if: github.ref_name == 'ios-rpc-icon-qa' || github.ref_name == 'ios-rpc-art-xcode26-qa'
+        if: github.ref_name == 'ios-rpc-icon-qa' || github.ref_name == 'ios-rpc-art-xcode26-qa' || github.ref_name == 'qa/rpc-episode-art-4c01181c'
         run: python3 scripts/test-native-rpc-artwork.py
 
       - name: Restore upstream public client configuration
