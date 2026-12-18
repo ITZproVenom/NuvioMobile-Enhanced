@@ -24,7 +24,7 @@ jobs:
     if: github.event_name != 'pull_request'
     name: Build unsigned full Debug IPA
     runs-on: ${{ github.ref_name == 'ios-rpc-art-xcode26-qa' && 'macos-26-intel' || 'xcode-27' }}
-    timeout-minutes: 60
+    timeout-minutes: ${{ github.ref_name == 'ios-rpc-art-xcode26-qa' && 120 || 60 }}
     env:
       GRADLE_OPTS: -Dfile.encoding=UTF-8
       IOS_CONFIGURATION: Debug
@@ -44,7 +44,7 @@ jobs:
         if: github.ref_name == 'ios-rpc-art-xcode26-qa'
         run: |
           set -euo pipefail
-          base='eb26afb5079323392e71d4cd7688b2f4679144f2'
+          base='4280344d7aef67d214e70d12dff6093c658b0523'
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           test "$(git rev-parse HEAD^)" = "$base"
           expected="$(printf '%s\n' '.github/workflows/rpc-token-ipa.yml')"
