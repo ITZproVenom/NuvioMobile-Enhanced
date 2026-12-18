@@ -23,7 +23,7 @@ jobs:
     # The branch push builds the IPA; PR synchronization cancels older PR packaging runs without duplicating compilation.
     if: github.event_name != 'pull_request'
     name: Build unsigned full Debug IPA
-    runs-on: ${{ github.ref_name == 'ios-rpc-art-xcode26-qa' && 'macos-26' || 'xcode-27' }}
+    runs-on: ${{ github.ref_name == 'ios-rpc-art-xcode26-qa' && 'macos-26-intel' || 'xcode-27' }}
     timeout-minutes: 60
     env:
       GRADLE_OPTS: -Dfile.encoding=UTF-8
@@ -44,12 +44,12 @@ jobs:
         if: github.ref_name == 'ios-rpc-art-xcode26-qa'
         run: |
           set -euo pipefail
-          base='a72189ebd1ee02648cde946e5f31d9bffcb87942'
+          base='eb26afb5079323392e71d4cd7688b2f4679144f2'
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           test "$(git rev-parse HEAD^)" = "$base"
-          expected="$(printf '%s\n' '.github/workflows/rpc-token-ipa.yml' 'iosApp/iosApp/BitChord/NativeRPC.swift')"
+          expected="$(printf '%s\n' '.github/workflows/rpc-token-ipa.yml')"
           test "$(git diff --name-only "$base" HEAD)" = "$expected"
-          test "$(uname -m)" = 'arm64'
+          test "$(uname -m)" = 'x86_64'
           export DEVELOPER_DIR='/Applications/Xcode_26.4.1.app/Contents/Developer'
           test -d "$DEVELOPER_DIR"
           xcodebuild -version | grep -Fx 'Xcode 26.4.1'
