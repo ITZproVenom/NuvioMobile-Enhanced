@@ -87,10 +87,31 @@ private fun PlayerScreenRuntime.buildDiscordPlaybackInfo(subtitle: String?): Dis
         emptyList()
     } else {
         // For episodes, retain the parent show's artwork and avoid active stream URLs.
-        val parent = listOfNotNull(metaUiState.meta, playerMeta).firstOrNull { it.id == parentMetaId }
+        val availableMeta = listOfNotNull(metaUiState.meta, playerMeta)
+        val parent = availableMeta.firstOrNull { it.id == parentMetaId }
         val parentImdbId = imdbIdPattern.find(parentMetaId)?.value
             ?: parent?.imdbId?.let { imdbIdPattern.find(it)?.value }
-        listOf(parent?.poster, poster, parent?.background, background, parentImdbId?.let(DiscordRpcConfig::metahubPosterUrl))
+        val episodeArtwork = if (isMoviePlayback) {
+            emptyList()
+        } else {
+            availableMeta.asSequence()
+                .filter { it.id == parentMetaId && it.type == parentMetaType }
+                .firstNotNullOfOrNull { meta ->
+                    selectNativeEpisodeArtwork(
+                        videos = meta.videos,
+                        seasonPosters = meta.seasonPosters,
+                        activeVideoId = activeVideoId,
+                        activeSeason = activeSeasonNumber,
+                        activeEpisode = activeEpisodeNumber,
+                    ).takeIf { it.isNotEmpty() }
+                }
+                .orEmpty()
+        }
+        val seriesArtwork = listOf(
+            parent?.poster, poster, parent?.background, background,
+            parentImdbId?.let(DiscordRpcConfig::metahubPosterUrl),
+        )
+        (episodeArtwork + seriesArtwork)
             .mapNotNull { candidate ->
                 candidate?.trim()?.takeIf { it.isNotEmpty() && it.length <= DiscordRpcConfig.MAX_ARTWORK_URL_LENGTH }
             }
