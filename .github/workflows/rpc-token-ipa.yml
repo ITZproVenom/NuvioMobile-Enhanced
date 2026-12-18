@@ -44,10 +44,10 @@ jobs:
         if: github.ref_name == 'ios-rpc-art-xcode26-qa'
         run: |
           set -euo pipefail
-          base='9c9297dbc3b0e1c84ecd10dffa6a90315bb4e921'
+          base='a72189ebd1ee02648cde946e5f31d9bffcb87942'
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           test "$(git rev-parse HEAD^)" = "$base"
-          expected="$(printf '%s\n' '.github/workflows/rpc-token-ipa.yml' 'iosApp/iosApp/ContentView.swift')"
+          expected="$(printf '%s\n' '.github/workflows/rpc-token-ipa.yml' 'iosApp/iosApp/BitChord/NativeRPC.swift')"
           test "$(git diff --name-only "$base" HEAD)" = "$expected"
           test "$(uname -m)" = 'arm64'
           export DEVELOPER_DIR='/Applications/Xcode_26.4.1.app/Contents/Developer'
